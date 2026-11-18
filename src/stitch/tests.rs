@@ -205,6 +205,97 @@ fn boundaries_allow_short_pause_but_stop_at_cut_and_reversal() {
         (0, 2)
     );
 }
+fn unmatched(dx: i32, dy: i32) -> Option<Motion> {
+    Some(Motion {
+        dx,
+        dy,
+        error: 99.0,
+        support: 0.0,
+    })
+}
+/// Analysis motion of the reported Panty & Stocking clip at 8 samples per
+/// second: a slow drift, a whip pan down and right, then a tilt up that turns
+/// from nearly sideways to straight up.
+fn whip_then_curving_tilt() -> Vec<Option<Motion>> {
+    let mut motions = vec![moving(1, 3); 19];
+    motions.extend([
+        moving(6, 11),
+        moving(25, 35),
+        unmatched(45, 42),
+        moving(56, 33),
+        moving(53, 18),
+        moving(33, 4),
+        moving(7, -1),
+        moving(5, -2),
+        moving(4, -3),
+        moving(4, -4),
+        moving(3, -4),
+        moving(3, -4),
+    ]);
+    motions.extend(std::iter::repeat_n(moving(2, -5), 4));
+    motions.extend(std::iter::repeat_n(moving(1, -5), 13));
+    motions.extend(std::iter::repeat_n(moving(0, -5), 6));
+    motions
+}
+#[test]
+fn curving_pan_is_followed_but_whip_pan_is_split_off() {
+    let motions = whip_then_curving_tilt();
+    let options = Options::default();
+    // Anywhere on the tilt finds all of it, from the first slow pair to the end.
+    for seed in [28, 36, 48, 53] {
+        assert_eq!(
+            region(&motions, seed, &options, 8.0).unwrap(),
+            (25, motions.len()),
+            "seed {seed}"
+        );
+    }
+    // The whip pan stays on its own.
+    let (_, hi) = region(&motions, 23, &options, 8.0).unwrap();
+    assert!(hi <= 25, "whip pan ran into the tilt: {hi}");
+}
+#[test]
+fn speed_changes_that_do_not_last_stay_in_the_pan() {
+    let options = Options::default();
+    // A clip that starts inside a fast move: one fast pair, then a slow roll.
+    let mut lone_start = vec![unmatched(6, -30), moving(3, -14)];
+    lone_start.extend(std::iter::repeat_n(moving(0, -1), 24));
+    for seed in [0, 1, 14] {
+        assert_eq!(
+            region(&lone_start, seed, &options, 8.0).unwrap(),
+            (1, 26),
+            "seed {seed}"
+        );
+    }
+    // A fast pan that eases in and out between holds.
+    let mut ease = vec![moving(0, 0); 3];
+    ease.extend([
+        moving(-20, 4),
+        moving(-77, 2),
+        moving(-51, 0),
+        moving(-13, 0),
+    ]);
+    ease.extend(vec![moving(0, 0); 3]);
+    let (lo, hi) = region(&ease, 4, &options, 8.0).unwrap();
+    assert!(lo <= 3 && hi >= 7, "ease split the pan: {:?}", (lo, hi));
+    // One-pixel jitter on a slow pan says nothing about its direction.
+    let mut jitter = vec![moving(0, -2); 13];
+    jitter.extend([moving(-1, -1), moving(1, -2), moving(0, -3), moving(0, -2)]);
+    jitter.extend([moving(-1, -1), moving(1, -3), moving(0, -2), moving(0, -2)]);
+    assert_eq!(
+        region(&jitter, 0, &options, 8.0).unwrap(),
+        (0, jitter.len())
+    );
+    // A pair without matched neighbours may still anchor a pan of its own.
+    let isolated = vec![
+        unmatched(1, -7),
+        moving(-23, 0),
+        moving(-23, 0),
+        unmatched(-23, 0),
+        moving(-22, 0),
+        unmatched(-1, 0),
+    ];
+    assert_eq!(region(&isolated, 4, &options, 8.0).unwrap(), (4, 5));
+}
 #[test]
 fn actual_scene_cut() {
     let (_, _, f) = pan(&[(10, 10), (10, 20)], |i, f| {
@@ -757,6 +848,47 @@ fn reported_anime_pan_pose_change() {
     }
 }
 
+/// A whip pan into a tilt that turns from sideways to straight up, with one
+/// frame mid-tilt that matches nothing before it. Every playhead on the tilt
+/// and a range around it should stitch the whole tilt, past that frame.
+#[test]
+#[ignore = "requires WEEBSHOT_CURVED_PAN_SAMPLE"]
+fn reported_curving_tilt_after_whip_pan() {
+    let input = PathBuf::from(
+        std::env::var_os("WEEBSHOT_CURVED_PAN_SAMPLE").expect("set WEEBSHOT_CURVED_PAN_SAMPLE"),
+    );
+    let ffmpeg = crate::export::find_tool("ffmpeg");
+    let runs = [
+        (930000, 3.5, None),
+        (930001, 4.5, None),
+        (930002, 6.0, None),
+        (930003, 4.5, Some((3.0, 6.9))),
+    ];
+    for (id, playhead, range) in runs {
+        let job = Job {
+            input: input.clone(),
+            playhead,
+            duration: 6.924,
+            range,
+            source_fps: 24000.0 / 1001.0,
+            options: Default::default(),
+        };
+        let out = run(&ffmpeg, id, &job, &AtomicBool::new(false), |_, _| {}).unwrap();
+        eprintln!(
+            "curving tilt {playhead} {range:?}: {:?}, frames {}, omitted {}, range {:?}",
+            out.dimensions, out.frames, out.omitted_frames, out.range
+        );
+        assert!(out.range.0 <= 3.25 && out.range.1 >= 6.5, "{:?}", out.range);
+        assert_eq!(out.omitted_frames, 0);
+        assert!(out.dimensions.1 >= 1850, "{:?}", out.dimensions);
+        std::fs::copy(
+            &out.artifact.0,
+            std::env::temp_dir().join(format!("weebshot-curving-{id}.png")),
+        )
+        .unwrap();
+    }
+}
+
 #[test]
 fn native_alignment_recovers_coarse_drift() {
     let source = artwork(1400, 1000);
@@ -1040,6 +1172,12 @@ fn pose_change_is_not_hidden_by_flat_background() {
     };
     assert!(a.edge_agreement(&b, m) < Options::default().min_edge_agreement);
     assert_eq!(a.edge_agreement(&a, m), 1.0);
+    // A flat frame (a fade, a dark shot) has no outlines to compare: it
+    // passes as agreeing, but gives no evidence for bridging groups.
+    let flat = motion::AlignmentFrame::new(GrayImage::from_pixel(128, 96, Luma([8])));
+    assert_eq!(flat.edge_agreement(&flat, m), 1.0);
+    assert_eq!(flat.edge_evidence(&flat, m), None);
+    assert_eq!(a.edge_evidence(&a, m), Some(1.0));
 }
 
 /// The reported clip combines layered motion with apparent scale changes.

@@ -638,10 +638,14 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
         let mut native_positions: Vec<Position> = Vec::new();
         // Keep at most three native grayscale reference frames. The oldest one still
         // overlapping by at least 60% anchors a direct high precision match.
-        let mut anchors: std::collections::VecDeque<(usize, motion::AlignmentFrame)> =
+        // Each reference keeps the group it was placed in. A frame that matches
+        // none starts a new group, but the earlier references stay: when the
+        // next frame matches one of them, the pan continues past the one bad
+        // frame (confetti, a flash, motion blur) instead of breaking in two.
+        let mut anchors: std::collections::VecDeque<(usize, usize, motion::AlignmentFrame)> =
             std::collections::VecDeque::new();
         let mut groups = Vec::new();
-        let mut group = 0usize;
+        let mut next_group = 0usize;
         let mut qualities = Vec::new();
         let mut thumbnails = Vec::new();
         // Why unmatched frames failed, for the error message: no reference
@@ -674,13 +678,22 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
                 let prepared = motion::AlignmentFrame::new(gray);
                 let mut pos = Position::default();
                 let mut quality = 1.0f32;
+                let mut group = next_group;
                 let mut matched = n == 0;
                 // The oldest reference limits drift, so a strong match there wins
                 // at once. Otherwise keep the best-agreeing acceptable reference:
                 // an old one is more likely to differ by animation.
-                let mut weaker: Option<(Position, f32, f32)> = None;
+                let mut weaker: Option<(Position, f32, f32, usize)> = None;
+                // Strong matches into other groups than the chosen one: the
+                // frame's position in each, which joins that group to this one.
+                let mut joins: Vec<(usize, Position)> = Vec::new();
                 let mut positioned = false;
-                for (anchor, a) in &anchors {
+                for (anchor, anchor_group, a) in &anchors {
+                    if (matched && n > 0 && *anchor_group == group)
+                        || joins.iter().any(|j| j.0 == *anchor_group)
+                    {
+                        continue;
+                    }
                     check_cancel(cancel)?;
                     // Compare analysis positions in the same coordinate system. A
                     // refined native anchor must not be subtracted from a drifting
@@ -704,48 +717,90 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
                     );
                     let reliable = m.reliable(&options.native_thresholds);
                     positioned |= reliable;
-                    let edge_agreement = if reliable {
-                        a.edge_agreement(&prepared, m)
+                    let evidence = if reliable {
+                        a.edge_evidence(&prepared, m)
                     } else {
-                        0.0
+                        Some(0.0)
                     };
+                    let edge_agreement = evidence.unwrap_or(1.0);
+                    let strong = STRONG_EDGE_AGREEMENT.max(options.min_edge_agreement);
+                    // Reaching back past an unmatched frame into an older group
+                    // needs outlines that clearly agree: a fade or a dark frame
+                    // matches anything without them.
+                    let bridges = groups.last() != Some(anchor_group);
+                    let accepted = edge_agreement >= options.min_edge_agreement
+                        && (!bridges || evidence.is_some_and(|e| e >= strong));
                     crate::log::log(
                         crate::log::Level::Debug,
                         "stitch",
                         format!(
-                            "frame {n}, reference {anchor}, estimate {delta:?}, native {m:?}, edges {edge_agreement:.3}"
+                            "frame {n}, reference {anchor}, estimate {delta:?}, native {m:?}, edges {edge_agreement:.3}{}",
+                            if bridges && !accepted && reliable {
+                                " (not enough to bridge)"
+                            } else {
+                                ""
+                            }
                         ),
                     );
-                    if reliable && edge_agreement >= options.min_edge_agreement {
+                    if reliable && accepted {
                         let found = (
                             native_positions[*anchor].plus(m),
                             (1.0 - m.error / 36.0) * m.support,
                             edge_agreement,
+                            *anchor_group,
                         );
-                        if edge_agreement >= STRONG_EDGE_AGREEMENT.max(options.min_edge_agreement) {
-                            (pos, quality, _) = found;
-                            matched = true;
-                            break;
+                        if edge_agreement >= strong {
+                            if matched {
+                                joins.push((found.3, found.0));
+                            } else {
+                                (pos, quality, _, group) = found;
+                                matched = true;
+                            }
+                            continue;
                         }
-                        if weaker.is_none_or(|w| edge_agreement > w.2) {
+                        if !matched && weaker.is_none_or(|w| edge_agreement > w.2) {
                             weaker = Some(found);
                         }
                     }
                 }
                 if !matched && let Some(found) = weaker {
-                    (pos, quality, _) = found;
+                    (pos, quality, _, group) = found;
                     matched = true;
                 }
                 if !matched {
                     // Pose changes can invalidate an early frame while leaving a
-                    // perfectly stitchable pan later. Start a new candidate rather
-                    // than anchoring every subsequent match to that first pose.
-                    group += 1;
-                    anchors.clear();
+                    // perfectly stitchable pan later. Start a new candidate; the
+                    // frames after it join whichever group they match.
+                    next_group += 1;
+                    group = next_group;
                     if positioned {
                         outlines_differ += 1;
                     } else {
                         unmatched += 1;
+                    }
+                }
+                for (other, at) in joins {
+                    let (dx, dy) = pos.delta(at);
+                    crate::log::log(
+                        crate::log::Level::Debug,
+                        "stitch",
+                        format!(
+                            "frame {n} joins group {other} to group {group}, offset ({dx}, {dy})"
+                        ),
+                    );
+                    for (g, p) in groups.iter_mut().zip(native_positions.iter_mut()) {
+                        if *g == other {
+                            *g = group;
+                            *p = Position {
+                                x: p.x + dx,
+                                y: p.y + dy,
+                            };
+                        }
+                    }
+                    for (_, g, _) in anchors.iter_mut() {
+                        if *g == other {
+                            *g = group;
+                        }
                     }
                 }
                 groups.push(group);
@@ -754,7 +809,7 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
                 if anchors.len() == 3 {
                     anchors.pop_front();
                 }
-                anchors.push_back((n, prepared));
+                anchors.push_back((n, group, prepared));
                 Ok(())
             },
         )?;

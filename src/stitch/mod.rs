@@ -42,6 +42,17 @@ pub const SMALL_GAIN: f32 = 0.10;
 const MAX_ALTERNATIVES: usize = 3;
 /// Seconds searched on each side of the playhead before widening.
 const INITIAL_SEARCH: f64 = 6.0;
+/// A pan ends where its speed changes this many times over between samples,
+/// plus `SPEED_SLACK` analysis pixels so slow pans may ease in and out.
+const SPEED_JUMP: f32 = 2.5;
+const SPEED_SLACK: f32 = 4.0;
+/// Pairs after a change of speed that must keep the new speed for the pan
+/// to end there.
+const SUSTAINED: usize = 2;
+/// Pairs slower than this (analysis pixels) carry too little direction to
+/// widen a pan's turn or to become the direction the next pair is compared
+/// with; they only have to continue it.
+const MIN_TURN_SPEED: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -277,6 +288,16 @@ impl Position {
 
 /// Extend from a seed, stopping before scene cuts, reversals, or long holds.
 /// Motion on either side is interpreted in increasing timestamp order.
+fn speed(m: motion::Motion) -> f32 {
+    (m.dx as f32).hypot(m.dy as f32)
+}
+
+/// Whether two pairs move at a similar pace; see `SPEED_JUMP`.
+fn speed_matches(a: motion::Motion, b: motion::Motion) -> bool {
+    let (a, b) = (speed(a), speed(b));
+    a.max(b) <= SPEED_JUMP * a.min(b) + SPEED_SLACK
+}
+
 fn region(
     motions: &[Option<motion::Motion>],
     seed: usize,
@@ -295,17 +316,69 @@ fn region(
     // Walk outward from the nearest moving pair, not from the playhead itself:
     // a playhead on a hold or an unmatched pair (the first frame of a clip,
     // the frame after a cut) would otherwise end the walk before it starts.
-    let (anchor, reference) = nearby
+    // Skip a pair whose moving neighbours all go at another speed, so a lone
+    // fast pair at the start of a clip does not set the pace for the pan
+    // after it. A pair without moving neighbours may still anchor a pan.
+    let candidates: Vec<_> = nearby
         .into_iter()
         .filter_map(|i| Some((i, motions[i]?)))
-        .find(|(_, m)| m.reliable(&options.thresholds) && m.moving())
+        .filter(|(_, m)| m.reliable(&options.thresholds) && m.moving())
+        .collect();
+    let lone = |&(i, m): &(usize, motion::Motion)| {
+        let neighbours: Vec<_> = [i.checked_sub(1), Some(i + 1)]
+            .into_iter()
+            .flatten()
+            .filter_map(|j| motions.get(j).copied().flatten())
+            .filter(|n| n.reliable(&options.thresholds) && n.moving())
+            .collect();
+        !neighbours.is_empty() && neighbours.iter().all(|&n| !speed_matches(n, m))
+    };
+    let (anchor, reference) = candidates
+        .iter()
+        .find(|c| !lone(c))
+        .or(candidates.first())
+        .copied()
         .context("No coherent camera pan near the playhead. Try marking In and Out, then Stitch Selection.")?;
-    let compatible = |m: motion::Motion| {
-        let dot = m.dx * reference.dx + m.dy * reference.dy;
-        let cross = (m.dx * reference.dy - m.dy * reference.dx).abs();
-        !m.moving() || (dot > 0 && cross as f32 <= dot as f32 * options.direction_tolerance + 1.0)
+    // A camera move may curve: each pair is compared with the moving pair
+    // next to it, not with the anchor. It ends where the speed changes and
+    // stays changed for `SUSTAINED` more pairs (a whip pan easing into a slow
+    // one turns gradually but slows several times over; a fast pan's own ease
+    // in and out does not last), and before its directions span a right
+    // angle, which the solver would refuse as a reversal. A lone pair at
+    // another speed, such as the first pair of a pan the clip starts inside,
+    // is kept without becoming the reference for the next one.
+    let follows = |m: motion::Motion, previous: motion::Motion| {
+        let dot = m.dx * previous.dx + m.dy * previous.dy;
+        let cross = (m.dx * previous.dy - m.dy * previous.dx).abs();
+        dot > 0 && cross as f32 <= dot as f32 * options.direction_tolerance + 1.0
+    };
+    let same_speed = speed_matches;
+    let reliable = |i: usize| {
+        motions
+            .get(i)
+            .copied()
+            .flatten()
+            .filter(|m| m.reliable(&options.thresholds))
+    };
+    let turn = std::cell::Cell::new((0.0f32, 0.0f32));
+    let turns = |m: motion::Motion| {
+        if speed(m) < MIN_TURN_SPEED {
+            return true;
+        }
+        let dot = (m.dx * reference.dx + m.dy * reference.dy) as f32;
+        let cross = (m.dx * reference.dy - m.dy * reference.dx) as f32;
+        let angle = cross.atan2(dot);
+        let (lo, hi) = turn.get();
+        let (lo, hi) = (lo.min(angle), hi.max(angle));
+        if hi - lo >= std::f32::consts::FRAC_PI_2 {
+            return false;
+        }
+        turn.set((lo, hi));
+        true
     };
     let walk = |back: bool| {
+        let mut previous = reference;
+        let mut absorbed = false;
         let mut frame = anchor;
         let mut last = anchor;
         let mut pauses = 0;
@@ -321,22 +394,51 @@ fn region(
                 }
                 frame
             };
-            let Some(m) =
-                motions[pair].filter(|m| m.reliable(&options.thresholds) && compatible(*m))
-            else {
+            let Some(m) = reliable(pair) else {
                 break;
             };
             frame = if back { frame - 1 } else { frame + 1 };
-            if m.moving() {
-                pauses = 0;
-                last = frame;
-            } else {
+            if !m.moving() {
                 pauses += 1;
                 if pauses > pause_limit {
                     break;
                 }
                 last = frame;
+                continue;
             }
+            if !follows(m, previous) {
+                break;
+            }
+            let lone = !same_speed(m, previous);
+            if lone {
+                let mut pace = m;
+                let sustained = (1..=SUSTAINED).all(|k| {
+                    let beyond = if back {
+                        pair.checked_sub(k)
+                    } else {
+                        Some(pair + k)
+                    };
+                    beyond.and_then(reliable).is_some_and(|n| {
+                        let held = n.moving() && follows(n, pace) && same_speed(n, pace);
+                        pace = n;
+                        held
+                    })
+                });
+                if absorbed || sustained {
+                    break;
+                }
+            }
+            if !turns(m) {
+                break;
+            }
+            // A pair of a pixel or two says little about direction; it must
+            // follow the reference without replacing it.
+            if !lone && speed(m) >= MIN_TURN_SPEED {
+                previous = m;
+            }
+            absorbed = lone;
+            pauses = 0;
+            last = frame;
         }
         last
     };

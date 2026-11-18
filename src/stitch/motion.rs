@@ -303,6 +303,12 @@ impl AlignmentFrame {
     /// Flat backgrounds can agree while a character changes pose. Check actual
     /// line/texture geometry as well as the trimmed photometric residual.
     pub fn edge_agreement(&self, other: &Self, m: Motion) -> f32 {
+        self.edge_evidence(other, m).unwrap_or(1.0)
+    }
+
+    /// The share of `other`'s outlines that `self` repeats at `m`, or `None`
+    /// when the overlap has too few outlines to judge (a fade, a flat sky).
+    pub fn edge_evidence(&self, other: &Self, m: Motion) -> Option<f32> {
         let a = &self.levels[0];
         let b = &other.levels[0];
         let (w, h) = (a.width() as i32, a.height() as i32);
@@ -339,10 +345,6 @@ impl AlignmentFrame {
                 }
             }
         }
-        if total < 16 {
-            1.0
-        } else {
-            matched as f32 / total as f32
-        }
+        (total >= 16).then(|| matched as f32 / total as f32)
     }
 }

@@ -79,6 +79,17 @@ playhead says nothing about which part of a marked range matters, and the result
 reported as a shortened range. Brief holds are allowed by default. A longer baseline of
 roughly half a second can detect slow motion when adjacent downscaled samples round to zero.
 Low detail, poor agreement and inconsistent direction can end the automatic region.
+Each pair is compared with the moving pair beside it, not with the seed, so a pan whose
+direction turns gradually (a tilt that starts nearly sideways and ends straight up) is
+followed. Pairs of only a pixel or two follow that direction without replacing it, since
+their direction is mostly rounding. The region ends before its directions span a right
+angle, which the solver would refuse as a reversal. It also ends where the speed changes
+by more than 2.5 times (plus a few analysis pixels for slow pans) and keeps the new speed
+for two more pairs: a whip pan that eases into a slow pan turns gradually, but its speed
+drops several times over. A single pair at another speed, such as the first pair of a clip
+that starts inside a faster move, or the peak of a fast pan's own ease in and out, stays
+in the region without setting the pace for the next pair. For the same reason the seed
+skips a pair whose moving neighbours all move at a different speed.
 Scene cuts are handled through these match signals. A marked range skips boundary discovery.
 If the range still has unreliable pairs after retrying at a higher rate, the engine keeps
 the run of at least two consecutive reliable pairs that reveals the most, and the preview
@@ -121,9 +132,15 @@ belong to a different pose. The extra check measures agreement on strong gradien
 and rejects low-agreement candidates when enough edges are available. Measured on
 broadcast anime, pose changes, rotations and parallax score below 0.2, while coherent
 pans score from about 0.45 upward, so the gate is 0.4. If no reference
-can align a frame, it starts a separate component. The engine keeps the component
-with the greatest normalized travel that meets minimum frame count and travel
-requirements. This can shorten the final range, which the preview reports.
+can align a frame, it starts a separate component. The references from before it stay
+cached, each with its component: a single frame spoiled by confetti, a flash or motion
+blur no longer splits a pan, because the next frame can match past it and continue the
+earlier component. Reaching back into an older component needs strong agreement (0.7)
+measured on enough outlines; a fade or a dark frame has too few to judge and agrees with
+anything. When one frame matches strongly into two components, their offset is known and
+they are joined. The engine keeps the component with the greatest normalized travel that
+meets minimum frame count and travel requirements. This can shorten the final range,
+which the preview reports.
 
 The displayed confidence summarizes the weakest retained native match using tile residual
 and support. Edge agreement is a separate acceptance gate. The confidence describes global
@@ -404,6 +421,9 @@ WEEBSHOT_LAYERED_PAN_SAMPLE="/path/to/reported-layered-pan.webm" \
 
 WEEBSHOT_ROLLING_PAN_SAMPLE="/path/to/reported-rolling-pan.webm" \
   cargo test --release reported_rolling_pan -- --ignored --nocapture
+
+WEEBSHOT_CURVED_PAN_SAMPLE="/path/to/reported-curving-tilt.webm" \
+  cargo test --release reported_curving_tilt_after_whip_pan -- --ignored --nocapture
 ```
 
 To measure a tuning change against local footage, list clips or episode windows

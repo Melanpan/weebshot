@@ -232,8 +232,9 @@ def headless(binary, directory, video, env, log):
         client.tool("media_close",{"replace_selection":True})
         media_dir=directory/"media-checks"
         media_dir.mkdir()
-        from test_mcp_media import exercise
+        from test_mcp_media import exercise, stitch
         exercise(client,media_dir)
+        stitch(client,media_dir)
         from test_mcp_reports import exercise as report
         report(client,log,rate_limit=True)
         client.close()

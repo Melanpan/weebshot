@@ -160,7 +160,7 @@ fn specs() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ),
         (
             "jobs_get",
-            "Read job progress/result. preview=true returns at most 512px PNG for completed PNG/JPEG screenshots and PNG Stitches.",
+            "Read job progress/result. Completed Stitches include `stitch` details (covered range_seconds, frames, method, warning). preview=true returns at most 512px PNG for completed PNG/JPEG screenshots and PNG Stitches.",
             json!({"job_id":integer,"preview":boolean}),
             vec!["job_id"],
         ),

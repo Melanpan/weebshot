@@ -434,6 +434,25 @@ impl Engine {
                 }
                 JobEvent::Finished { id, result } => self.finish(id, result.map(|_| ())),
                 JobEvent::Stitched { id, result } => {
+                    // What the preview header and warning row show in the GUI,
+                    // so automation can tell a shortened or forced result.
+                    if let Ok(out) = &result
+                        && let Some(job) = self.jobs.get_mut(&id)
+                    {
+                        job.state["stitch"] = json!({
+                            "dimensions": [out.dimensions.0, out.dimensions.1],
+                            "frames": out.frames,
+                            "omitted_frames": out.omitted_frames,
+                            "direction": out.direction,
+                            "confidence": out.confidence,
+                            "method": out.method,
+                            "range_seconds": [out.range.0, out.range.1],
+                            "range_trimmed": out.range_trimmed,
+                            "search_limited": out.search_limited,
+                            "forced": out.forced,
+                            "warning": out.warning,
+                        });
+                    }
                     if let Some(job) = self.jobs.get(&id)
                         && job.destination.extension().is_some_and(|e| e == "psd")
                         && let Ok(out) = &result

@@ -85,3 +85,20 @@ def exercise(client,directory,gui=False):
     cwd=client.tool("gui_get_state" if gui else "timeline_get_state")["output_base_directory"]
     failed=client.tool("screenshot_extract",{"output":"weebshot-nonexistent-output-base/frame.png","subtitles":False},error=True)
     assert str(Path(cwd)/"weebshot-nonexistent-output-base") in str(failed),failed
+
+
+def stitch(client,directory):
+    """A still panned sideways stitches, and the job reports what the GUI preview shows."""
+    still=directory/"pan-source.png"
+    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","mandelbrot=s=960x360","-frames:v","1",str(still)],check=True)
+    video=directory/"pan.mkv"
+    subprocess.run(["ffmpeg","-v","error","-loop","1","-i",str(still),"-t","3","-r","8","-vf","crop=480:270:'min(t*160,480)':45","-c:v","ffv1",str(video)],check=True)
+    client.tool("media_open",{"path":str(video),"replace_selection":True})
+    job=client.tool("stitch_create",{"output":str(directory/"pan-stitch.png"),"in_seconds":0,"out_seconds":3,"method":"translation"})
+    result=client.wait_job(job)["stitch"]
+    assert result["method"]=="translation" and result["direction"]=="Right" and not result["forced"],result
+    assert result["frames"]>=2 and result["omitted_frames"]==0,result
+    assert result["dimensions"][1]==270 and result["dimensions"][0]>=800,result
+    assert 0<=result["range_seconds"][0]<result["range_seconds"][1]<=3,result
+    assert isinstance(result["warning"],str),result
+    client.tool("media_close",{"replace_selection":True})
