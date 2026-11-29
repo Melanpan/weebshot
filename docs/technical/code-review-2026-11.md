@@ -40,22 +40,7 @@ Suggested change: build each frame's pyramid once, then run the pairs under
 reporting. This is likely the largest stitch speedup available. The regression benchmark
 added in `711223d` can measure it and confirm results are unchanged.
 
-### 2. Add build profiles
-
-`Cargo.toml` defines no profiles. Two cheap additions:
-
-```toml
-[profile.dev.package."*"]
-opt-level = 2
-
-[profile.release]
-lto = "thin"
-```
-
-The first makes debug builds of the stitcher and the `image` crate usable; the second is a
-small release gain for longer link time.
-
-### 3. Stop polling in the MCP bridge
+### 2. Stop polling in the MCP bridge
 
 [`src/mcp/ipc.rs:493`](../../src/mcp/ipc.rs) and `:425`
 
@@ -65,7 +50,7 @@ connected, that is about 300 wakeups a second. Blocking on the socket (`poll(2)`
 tokio runtime that is already a dependency) and closing the channel to stop the workers
 would bring idle wakeups to zero.
 
-### 4. Take screenshots off the UI thread
+### 3. Take screenshots off the UI thread
 
 [`src/player.rs:683`](../../src/player.rs)
 
@@ -74,7 +59,7 @@ encodes the image; PNG at 1080p or above is noticeable. `Player::command_async` 
 exists. The change needs a reply id so the result can be reported from `poll()`, and the
 sub-visibility toggle must be restored when that reply arrives rather than immediately.
 
-### 5. Cut repeated full-file reads
+### 4. Cut repeated full-file reads
 
 - **On open.** Three separate ffmpeg processes each read the whole file: subtitle
   extraction, the keyframe thumbnail overview, and the waveform. Thumbnails and the
@@ -88,16 +73,12 @@ sub-visibility toggle must be restored when that reply arrives rather than immed
   filter currently also picks up fonts attached to the MKV, so attachments would have to
   be dumped and passed with `fontsdir`.
 
-### 6. Minor
+### 5. Minor
 
 - **PNG round trip for single stitch frames.** `stitch::decode::image_frame`
   ([`src/stitch/decode.rs:120`](../../src/stitch/decode.rs)) has ffmpeg encode a PNG that
   is decoded again in-process. Raw `rgb24` avoids both steps, but the pixel aspect ratio
   currently read from the PNG would need another source.
-- **Tool detection blocks startup.** `detect_tools`
-  ([`src/app/mod.rs:241`](../../src/app/mod.rs)) runs `ffmpeg -version` and
-  `gifsicle --version` synchronously before the first frame. Running them on a thread
-  shortens startup, mostly on Windows.
 - **Thumbnail textures.** Up to 2500 thumbnails are uploaded as individual textures
   ([`src/thumbs.rs:213`](../../src/thumbs.rs)). An atlas would reduce texture count and
   draw calls if the timeline ever shows up in a profile.
@@ -105,5 +86,4 @@ sub-visibility toggle must be restored when that reply arrives rather than immed
 ## Suggested optimization order
 
 1. Parallelize stitch motion detection.
-2. Add build profiles.
-3. The remaining optimizations as time allows.
+2. The remaining optimizations as time allows.

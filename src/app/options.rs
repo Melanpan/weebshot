@@ -409,22 +409,29 @@ impl App {
         group(ui, "External tools");
         let mut redetect = false;
         row(ui, Setting::Ffmpeg, |ui| {
-            match &self.tool_status.ffmpeg {
-                Ok(details) => {
-                    ui.colored_label(
-                        self.palette.ok,
-                        format!(
-                            "{} {}",
-                            icon::CHECK,
-                            layout::concise_version("FFmpeg", details)
-                        ),
-                    );
-                    ui.collapsing("Executable details", |ui| {
-                        code(ui, "Version information", details);
-                    });
-                }
-                Err(error) => {
-                    ui.colored_label(self.palette.error, format!("FFmpeg unavailable: {error}"));
+            if self.tool_probe.is_some() {
+                ui.label("Checking FFmpeg…");
+            } else {
+                match &self.tool_status.ffmpeg {
+                    Ok(details) => {
+                        ui.colored_label(
+                            self.palette.ok,
+                            format!(
+                                "{} {}",
+                                icon::CHECK,
+                                layout::concise_version("FFmpeg", details)
+                            ),
+                        );
+                        ui.collapsing("Executable details", |ui| {
+                            code(ui, "Version information", details);
+                        });
+                    }
+                    Err(error) => {
+                        ui.colored_label(
+                            self.palette.error,
+                            format!("FFmpeg unavailable: {error}"),
+                        );
+                    }
                 }
             }
             code(
@@ -440,20 +447,24 @@ impl App {
             }
         });
         row(ui, Setting::Gifsicle, |ui| {
-            match &self.tool_status.gifsicle {
-                Some(details) => {
-                    ui.colored_label(
-                        self.palette.ok,
-                        format!(
-                            "{} {}",
-                            icon::CHECK,
-                            layout::concise_version("Gifsicle", details)
-                        ),
-                    )
-                    .on_hover_text(details);
-                }
-                None => {
-                    ui.label("Gifsicle not found (optional, for smaller GIFs)");
+            if self.tool_probe.is_some() {
+                ui.label("Checking Gifsicle…");
+            } else {
+                match &self.tool_status.gifsicle {
+                    Some(details) => {
+                        ui.colored_label(
+                            self.palette.ok,
+                            format!(
+                                "{} {}",
+                                icon::CHECK,
+                                layout::concise_version("Gifsicle", details)
+                            ),
+                        )
+                        .on_hover_text(details);
+                    }
+                    None => {
+                        ui.label("Gifsicle not found (optional, for smaller GIFs)");
+                    }
                 }
             }
             let path = self

@@ -139,6 +139,7 @@ pub struct App {
     palette: Palette,
     tools: Tools,
     tool_status: ToolStatus,
+    tool_probe: Option<crossbeam_channel::Receiver<(Tools, ToolStatus)>>,
     runner: Runner,
     jobs: Vec<JobView>,
     next_job_id: u64,
@@ -176,7 +177,7 @@ pub struct App {
     message: Option<(String, bool, Instant)>,
 }
 
-fn detect_tools(settings: &Settings) -> (Tools, ToolStatus) {
+fn tool_paths(settings: &Settings) -> Tools {
     let ffmpeg = settings
         .ffmpeg_path
         .clone()
@@ -185,8 +186,17 @@ fn detect_tools(settings: &Settings) -> (Tools, ToolStatus) {
         .gifsicle_path
         .clone()
         .unwrap_or_else(|| export::find_tool("gifsicle"));
-    let ffmpeg_status = export::tool_version(&ffmpeg, "-version").map_err(|e| format!("{e:#}"));
-    let gifsicle_status = export::tool_version(&gifsicle, "--version").ok();
+    Tools {
+        ffmpeg,
+        gifsicle: Some(gifsicle),
+    }
+}
+
+fn detect_tools(mut tools: Tools) -> (Tools, ToolStatus) {
+    let ffmpeg = &tools.ffmpeg;
+    let gifsicle = tools.gifsicle.as_ref().expect("unprobed gifsicle path");
+    let ffmpeg_status = export::tool_version(ffmpeg, "-version").map_err(|e| format!("{e:#}"));
+    let gifsicle_status = export::tool_version(gifsicle, "--version").ok();
     match &ffmpeg_status {
         Ok(v) => log::info("app", format!("using {} ({v})", ffmpeg.display())),
         Err(e) => log::error("app", format!("ffmpeg unavailable: {e}")),
@@ -195,16 +205,35 @@ fn detect_tools(settings: &Settings) -> (Tools, ToolStatus) {
         Some(v) => log::info("app", format!("using {} ({v})", gifsicle.display())),
         None => log::info("app", "gifsicle not found; GIF post-optimization disabled"),
     }
+    if gifsicle_status.is_none() {
+        tools.gifsicle = None;
+    }
     (
-        Tools {
-            ffmpeg,
-            gifsicle: gifsicle_status.is_some().then_some(gifsicle),
-        },
+        tools,
         ToolStatus {
             ffmpeg: ffmpeg_status,
             gifsicle: gifsicle_status,
         },
     )
+}
+
+fn spawn_tool_probe(
+    tools: Tools,
+    ctx: egui::Context,
+) -> crossbeam_channel::Receiver<(Tools, ToolStatus)> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    std::thread::spawn(move || {
+        let _ = tx.send(detect_tools(tools));
+        ctx.request_repaint();
+    });
+    rx
+}
+
+fn checking_tools() -> ToolStatus {
+    ToolStatus {
+        ffmpeg: Err("Checking external tools…".into()),
+        gifsicle: None,
+    }
 }
 
 impl App {
@@ -239,7 +268,9 @@ impl App {
         player.set_volume(settings.volume);
         player.set_sub_visibility(settings.show_subs_preview);
 
-        let (tools, tool_status) = detect_tools(&settings);
+        let tools = tool_paths(&settings);
+        let tool_probe = Some(spawn_tool_probe(tools.clone(), cc.egui_ctx.clone()));
+        let tool_status = checking_tools();
         let runner = Runner::new(tools.clone(), cc.egui_ctx.clone());
 
         let mut app = Self {
@@ -250,6 +281,7 @@ impl App {
             settings,
             tools,
             tool_status,
+            tool_probe,
             runner,
             jobs: Vec::new(),
             next_job_id: 1,
@@ -1056,10 +1088,33 @@ impl App {
         if self.jobs_active() > 0 || self.stitch.progress().is_some() {
             return self.error("Wait for running exports and stitches to finish first");
         }
-        let (tools, status) = detect_tools(&self.settings);
-        self.runner = Runner::new(tools.clone(), ctx.clone());
-        self.tools = tools;
-        self.tool_status = status;
+        // Replacing the receiver discards any older probe's result.
+        self.tool_probe = Some(spawn_tool_probe(tool_paths(&self.settings), ctx.clone()));
+        self.tool_status = checking_tools();
+    }
+
+    fn poll_tools(&mut self, ctx: &egui::Context) {
+        // Do not replace a runner while it still owns work (including PSD saves).
+        if self.jobs_active() > 0 || self.stitch.progress().is_some() {
+            return;
+        }
+        let Some(rx) = &self.tool_probe else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok((tools, status)) => {
+                self.runner = Runner::new(tools.clone(), ctx.clone());
+                self.tools = tools;
+                self.tool_status = status;
+                self.tool_probe = None;
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => {}
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                self.tool_probe = None;
+                self.tool_status.ffmpeg =
+                    Err("External tool detection stopped unexpectedly".into());
+            }
+        }
     }
 
     // ---- actions --------------------------------------------------------
@@ -1517,7 +1572,7 @@ impl App {
                     };
                     widgets::progress_ring(ui, progress, 14.0, p.fg_dim, p.bg3);
                 }
-                if self.tool_status.ffmpeg.is_err() {
+                if self.tool_probe.is_none() && self.tool_status.ffmpeg.is_err() {
                     ui.colored_label(p.error, format!("{} ffmpeg not found", icon::WARNING));
                 }
             });
@@ -1539,6 +1594,9 @@ impl App {
     /// Background work for the open file: (label, progress if measurable).
     fn background_tasks(&self) -> Vec<(&'static str, Option<f32>)> {
         let mut tasks = Vec::new();
+        if self.tool_probe.is_some() {
+            tasks.push(("Checking external tools", None));
+        }
         if let Some(progress) = self.stitch.progress() {
             tasks.push(("Auto Stitch", Some(progress)));
         }
@@ -1581,6 +1639,7 @@ impl eframe::App for App {
         // eframe skips ui() for hidden/minimized windows. IPC wakes this
         // callback too, so GUI commands and asynchronous completions must be
         // drained here rather than depending on a visible repaint.
+        self.poll_tools(ctx);
         self.player.poll();
         if let Some(path) = self.player.take_loaded_file() {
             self.settings.push_recent(path);
