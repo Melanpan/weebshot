@@ -12,6 +12,8 @@
 //! to stderr. A directory input processes every
 //! PNG/JPEG/WebP in it in name order and writes PNGs with the same stems, loading the model once.
 
+#[cfg(feature = "webgpu")]
+mod adapter;
 mod manifest;
 mod matte;
 
@@ -74,6 +76,7 @@ fn probe() -> Result<()> {
     emit(serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "backends": backends,
+        "gpu": gpu_adapter().map(|(name, kind)| serde_json::json!({ "name": name, "type": kind })),
         "tasks": ["matte"],
     }));
     Ok(())
@@ -205,6 +208,17 @@ fn session(env: &ort::environment::Environment, model: &Path, gpu: bool) -> Resu
     Ok(builder.commit_from_file(model)?)
 }
 
+/// The WebGPU adapter's name and kind (`discrete`, `integrated`, `software`, `unknown`).
+#[cfg(feature = "webgpu")]
+fn gpu_adapter() -> Option<(String, &'static str)> {
+    adapter::default_adapter().map(|a| (a.name, a.kind.as_str()))
+}
+
+#[cfg(not(feature = "webgpu"))]
+fn gpu_adapter() -> Option<(String, &'static str)> {
+    None
+}
+
 #[cfg(feature = "webgpu")]
 fn gpu_ep() -> ep::ExecutionProviderDispatch {
     ep::WebGPU::default().build()
@@ -243,9 +257,30 @@ fn run(args: &RunArgs) -> Result<()> {
     }
     let env = env.build()?;
     let model = manifest.model_path(&args.model);
-    let want_gpu = args.backend != Backend::Cpu && cfg!(feature = "webgpu");
+    let mut want_gpu = args.backend != Backend::Cpu && cfg!(feature = "webgpu");
     if args.backend == Backend::WebGpu && !cfg!(feature = "webgpu") {
         bail!("this build of weebshot-infer has no WebGPU backend");
+    }
+    if want_gpu {
+        // A software adapter is many times slower than the CPU backend: auto skips it.
+        match gpu_adapter() {
+            Some((name, "software")) => {
+                if args.backend == Backend::Auto {
+                    emit(format_args!(
+                        "log=GPU is a software renderer ({name}), using CPU"
+                    ));
+                    want_gpu = false;
+                } else {
+                    eprintln!("warning: GPU is a software renderer ({name}), expect it to be slow");
+                }
+            }
+            Some((name, _)) => emit(format_args!("log=GPU: {name}")),
+            None if args.backend == Backend::Auto => {
+                emit("log=No WebGPU adapter, using CPU");
+                want_gpu = false;
+            }
+            None => {}
+        }
     }
     let (mut session, mut gpu) = match session(&env, &model, want_gpu) {
         Ok(s) => (s, want_gpu),

@@ -20,8 +20,15 @@ use crate::{
     util::{expand_template, human_size},
 };
 
-/// What `weebshot-infer probe` reported: its backends, or why it couldn't run.
-type Probe = Result<Vec<String>, String>;
+/// What `weebshot-infer probe` reported, or why it couldn't run.
+type Probe = Result<Helper, String>;
+
+struct Helper {
+    /// The helper was built with WebGPU.
+    webgpu: bool,
+    /// The GPU WebGPU would use: its name and kind (`discrete`, `integrated`, `software`, …).
+    gpu: Option<(String, String)>,
+}
 
 #[derive(Default)]
 pub(super) struct State {
@@ -47,13 +54,14 @@ fn probe_helper(ctx: egui::Context) -> Receiver<Probe> {
             )),
             Ok(out) => serde_json::from_slice::<serde_json::Value>(&out.stdout)
                 .map_err(|e| format!("unexpected probe output: {e}"))
-                .map(|v| {
-                    v["backends"]
+                .map(|v| Helper {
+                    webgpu: v["backends"]
                         .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|b| b.as_str().map(str::to_owned))
-                        .collect()
+                        .is_some_and(|b| b.iter().any(|b| b == "webgpu")),
+                    gpu: v["gpu"]["name"].as_str().map(|name| {
+                        let kind = v["gpu"]["type"].as_str().unwrap_or("unknown");
+                        (name.to_owned(), kind.to_owned())
+                    }),
                 }),
         };
         let _ = tx.send(result);
@@ -190,12 +198,14 @@ impl App {
             None => {
                 ui.weak("Checking the AI helper…");
             }
-            Some(Ok(backends)) => {
-                let gpu = backends.iter().any(|b| b == "webgpu");
-                ui.weak(if gpu {
-                    "Runs on the GPU (WebGPU) when available, otherwise on the CPU."
-                } else {
-                    "This build runs models on the CPU only."
+            Some(Ok(helper)) => {
+                ui.weak(match &helper.gpu {
+                    _ if !helper.webgpu => "This build runs models on the CPU only.".to_owned(),
+                    Some((name, kind)) if kind != "software" => format!("GPU: {name}"),
+                    Some(_) => {
+                        "Only a software GPU was found, so models run on the CPU.".to_owned()
+                    }
+                    None => "No usable GPU was found, so models run on the CPU.".to_owned(),
                 });
             }
             Some(Err(_)) => {

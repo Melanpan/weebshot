@@ -65,11 +65,13 @@ GPU and several seconds per frame on a CPU. The tab shows how many frames the ra
 **Device** chooses where the model runs:
 
 - **Auto** (recommended) uses the GPU through WebGPU (Vulkan on Linux, Direct3D 12 on Windows,
-  Metal on macOS) and falls back to the CPU if the GPU can't run it.
+  Metal on macOS) and falls back to the CPU if the GPU can't run it. It also uses the CPU when
+  the only "GPU" is a software renderer (common in virtual machines and remote desktops), which
+  would be many times slower.
 - **GPU** fails rather than falling back.
 - **CPU** always uses the CPU.
 
-The Logs tab shows which one was used.
+The AI tab shows which GPU was found, and the Logs tab shows which device each run used.
 
 ## Troubleshooting
 
