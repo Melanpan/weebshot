@@ -135,6 +135,24 @@ packaging staging directories. Rebuild the helper after changing native code.
 Use `probe gpu` to exercise OpenCL on supported hardware. To build a CPU-only helper, pass
 `-DAC_CORE_WITH_OPENCL=OFF` at configure time.
 
+## Building the AI model helper
+
+Optional AI models (such as BEN3 background removal) run in `weebshot-infer`, a separate Rust
+project in `native/infer` with its own lockfile, so ONNX Runtime stays out of the main build.
+The `webgpu` feature (on by default) adds the WebGPU backend (Vulkan, D3D12, Metal) next to the
+CPU one. `ort` downloads its prebuilt ONNX Runtime during the build.
+
+```sh
+cargo build --release --manifest-path native/infer/Cargo.toml --target-dir target/infer
+target/infer/release/weebshot-infer probe
+cargo test --release --manifest-path native/infer/Cargo.toml --target-dir target/infer
+```
+
+Source launches through Cargo find the helper in `target/infer/release`. Keep
+`libwebgpu_dawn` (and `libonnxruntime` where the platform needs it) next to the binary.
+`WEEBSHOT_INFER_VERBOSE=1` prints ONNX Runtime's log, including which nodes ran on which
+backend.
+
 ## Building the Fedora RPM
 
 Build the Linux AppImage first, then run:

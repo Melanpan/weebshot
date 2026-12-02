@@ -1,0 +1,28 @@
+[package]
+name = "weebshot-infer"
+version = "0.1.0"
+edition = "2024"
+description = "ONNX Runtime helper that runs weebshot's optional AI models"
+license = "MIT"
+publish = false
+
+# Its own workspace and lockfile: ONNX Runtime stays out of the main weebshot build.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+ort = "=2.0.0-rc.15" # pinned: the rc API still moves between releases
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[features]
+default = ["webgpu"]
+# WebGPU through Dawn: Vulkan on Linux, D3D12 on Windows, Metal on macOS. Without it the helper
+# only has the CPU backend.
+webgpu = ["ort/webgpu"]
+
+[profile.release]
+lto = "thin"
