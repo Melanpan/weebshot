@@ -142,6 +142,8 @@ pub enum Input {
     Frame(Frame),
     /// An image already on disk, e.g. a stitch result; the `Arc` keeps it alive.
     Image(Arc<crate::stitch::Artifact>),
+    /// Any local image file (MCP).
+    File(PathBuf),
     /// A PNG frames job for the range (its `output` is ignored) and what to make of it.
     Range {
         frames: Box<ClipJob>,
@@ -303,6 +305,7 @@ impl Job {
         let input = match &self.input {
             Input::Range { .. } => unreachable!(),
             Input::Image(artifact) => artifact.0.clone(),
+            Input::File(path) => path.clone(),
             Input::Frame(Frame::Captured(data)) => {
                 let path = scratch.path.join("frame.png");
                 std::fs::write(&path, data)?;
@@ -364,6 +367,54 @@ impl Job {
     }
 }
 
+/// The PNG frames job that decodes `start..end` of `input` for a model: sampled and sized
+/// for what `format` becomes, following the clip settings in `s`. `output` is left empty.
+#[allow(clippy::too_many_arguments)]
+pub fn range_frames(
+    s: &crate::settings::Settings,
+    input: PathBuf,
+    (start, end): (f64, f64),
+    fps: f64,
+    src_height: Option<u32>,
+    audio_ff_index: Option<i64>,
+    crop: Option<super::Crop>,
+    format: RangeOutput,
+) -> ClipJob {
+    let (frame_step, max_height) = match format {
+        RangeOutput::Frames => (s.frames.step(fps), s.frames.height),
+        RangeOutput::Gif => (
+            ((fps / f64::from(s.anim_fps.max(1))).round() as u32).max(1),
+            s.anim_height,
+        ),
+        RangeOutput::Webm | RangeOutput::Apng => (1, s.max_height),
+    };
+    ClipJob {
+        anime4k: Default::default(),
+        input,
+        start,
+        end,
+        format: super::ClipFormat::Frames,
+        stream_copy: false,
+        quality: s.quality,
+        target_mb: None,
+        audio_ff_index: audio_ff_index.filter(|_| s.include_audio && format == RangeOutput::Webm),
+        subs: None,
+        crop,
+        max_height,
+        src_height,
+        max_fps: None,
+        src_fps: Some(fps),
+        fps: s.anim_fps,
+        anim: s.anim,
+        encoder: s.encoder.clone(),
+        use_gifsicle: false,
+        loop_count: 1,
+        frame_step,
+        frame_prefix: None,
+        output: PathBuf::new(),
+    }
+}
+
 impl Job {
     fn run_range(
         &self,
@@ -419,14 +470,14 @@ impl Job {
         }
 
         // Frame folders get source frame numbers, like Clip → PNG frames.
-        let named = |dest: &Path| ClipJob {
+        let named = |dest: &Path, prefix: Option<String>| ClipJob {
             output: dest.to_path_buf(),
-            frame_prefix: None,
+            frame_prefix: prefix,
             ..clip.clone()
         };
         match &encoded {
             None => {
-                publish_frames(&results, &named(output), cancel)?;
+                publish_frames(&results, &named(output, clip.frame_prefix.clone()), cancel)?;
             }
             Some(encoded) => {
                 if output.exists() {
@@ -437,7 +488,7 @@ impl Job {
             }
         }
         if let (Some(masks), Some(dest)) = (&masks, &mask_output) {
-            publish_frames(masks, &named(dest), cancel)?;
+            publish_frames(masks, &named(dest, None), cancel)?;
         }
         Ok(())
     }

@@ -241,5 +241,8 @@ impl Drop for Service {
     }
 }
 pub fn is_submission(name: &str) -> bool {
-    matches!(name, "screenshot_extract" | "export_add" | "stitch_create")
+    matches!(
+        name,
+        "screenshot_extract" | "export_add" | "stitch_create" | "ai_run"
+    )
 }

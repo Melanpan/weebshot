@@ -794,6 +794,10 @@ impl Engine {
             "screenshot_extract" => self.screenshot(a),
             "export_add" => self.export(a),
             "stitch_create" => self.stitch(a),
+            "ai_run" => self.ai_run(a),
+            "models_list" => Ok(crate::models::list_json(&crate::models::store::root(
+                self.settings.models_dir.as_deref(),
+            ))),
             "jobs_list" => Ok(
                 json!({"jobs":self.jobs.values().map(|j|j.state.clone()).collect::<Vec<_>>(),"queue_capacity":self.queue_capacity}),
             ),
@@ -1057,6 +1061,161 @@ impl Engine {
             a["base_directory"].as_str(),
         )?;
         self.runner().submit_stitch(id, job, cancel);
+        Ok(self.submission_result(&[id], Vec::new()))
+    }
+    fn ai_run(&mut self, a: &Value) -> Result<Value> {
+        use crate::export::infer::{self, Backend, Fill, Input, RangeOutput};
+        use crate::models::{catalog, store};
+
+        let model = a["model"].as_str().unwrap_or(catalog::BEN3.id);
+        let spec = catalog::get(model)
+            .with_context(|| format!("Unknown model {model:?}; see models_list"))?;
+        let root = store::root(self.settings.models_dir.as_deref());
+        ensure!(
+            store::status(&root, spec) == store::Status::Installed,
+            "{} is not installed; install it in the GUI's AI tab",
+            spec.name
+        );
+        let fill = match a["fill"].as_str() {
+            None | Some("transparent") => Fill::Transparent,
+            Some(hex) => {
+                let digits = hex.strip_prefix('#').filter(|d| d.len() == 6);
+                let byte =
+                    |i: usize| digits.and_then(|d| u8::from_str_radix(d.get(i..i + 2)?, 16).ok());
+                match (byte(0), byte(2), byte(4)) {
+                    (Some(r), Some(g), Some(b)) => Fill::Color([r, g, b]),
+                    _ => bail!("fill must be \"transparent\" or #rrggbb"),
+                }
+            }
+        };
+        let backend = match a["backend"].as_str() {
+            Some("gpu") => Backend::Gpu,
+            Some("cpu") => Backend::Cpu,
+            _ => Backend::Auto,
+        };
+        let output = a["output"].as_str().unwrap();
+        let ext = Path::new(output)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        let png = ext.as_deref() == Some("png");
+        let source = a["source"].as_str().unwrap_or("frame");
+        let (input, video, folder, image) = match source {
+            "frame" | "image" => {
+                ensure!(png, "Output must be a .png file");
+                if source == "image" {
+                    let path = input_path(
+                        a["image_path"]
+                            .as_str()
+                            .context("source=image needs image_path")?,
+                    )?;
+                    (Input::File(path.clone()), path, false, true)
+                } else {
+                    let m = self.active()?;
+                    let time = if a.get("seconds").is_some() || a.get("frame").is_some() {
+                        self.seek_time(a)?
+                    } else {
+                        self.time
+                    };
+                    let job = StillJob {
+                        input: m.path.clone(),
+                        time,
+                        fps: m.fps,
+                        crop: self.crop(a)?,
+                        subs: None,
+                        output: PathBuf::new(),
+                    };
+                    (
+                        Input::Frame(anime4k::Frame::Extract(job)),
+                        m.path.clone(),
+                        false,
+                        true,
+                    )
+                }
+            }
+            "range" => {
+                let m = self.active()?;
+                let (start, end) = range(
+                    a["in_seconds"].as_f64().or(self.in_point).unwrap_or(0.0),
+                    a["out_seconds"]
+                        .as_f64()
+                        .or(self.out_point)
+                        .unwrap_or(m.duration),
+                    m.duration,
+                )?;
+                let format = match (a["range_format"].as_str(), ext.as_deref()) {
+                    (Some("webm"), _) | (None, Some("webm")) => RangeOutput::Webm,
+                    (Some("apng"), _) | (None, Some("png" | "apng")) => RangeOutput::Apng,
+                    (Some("gif"), _) | (None, Some("gif")) => RangeOutput::Gif,
+                    (Some("frames"), _) | (None, None) => RangeOutput::Frames,
+                    _ => bail!("Set range_format (webm, apng, gif or frames) to match output"),
+                };
+                match format.ext() {
+                    None => ensure!(
+                        ext.is_none(),
+                        "PNG frames go into a new folder (no extension)"
+                    ),
+                    Some("png") => ensure!(
+                        matches!(ext.as_deref(), Some("png" | "apng")),
+                        "APNG output must end in .png or .apng"
+                    ),
+                    Some(want) => ensure!(
+                        ext.as_deref() == Some(want),
+                        "Output extension must be .{want}"
+                    ),
+                }
+                let frames = infer::range_frames(
+                    &self.settings,
+                    m.path.clone(),
+                    (start, end),
+                    m.fps,
+                    Some(m.height),
+                    m.audio,
+                    self.crop(a)?,
+                    format,
+                );
+                ensure!(
+                    frames.frame_count() > 0,
+                    "The In→Out range contains no frames"
+                );
+                let video = m.path.clone();
+                (
+                    Input::Range {
+                        frames: Box::new(frames),
+                        format,
+                    },
+                    video,
+                    format == RangeOutput::Frames,
+                    false,
+                )
+            }
+            other => bail!("Unknown source {other:?}"),
+        };
+        let (id, staged, cancel) =
+            self.reserve(output, image, folder, a["base_directory"].as_str())?;
+        let mut input = input;
+        if let Input::Range { frames, .. } = &mut input {
+            // The staged folder is called "output"; name files after the real one.
+            frames.frame_prefix = folder.then(|| {
+                self.jobs[&id]
+                    .destination
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            });
+        }
+        let job = infer::Job {
+            spec,
+            model_dir: store::dir(&root, spec),
+            source_video: video,
+            input,
+            fill,
+            mask: false,
+            backend,
+            output: Some(staged),
+        };
+        self.runner().submit(id, ExportJob::Infer(job), cancel);
         Ok(self.submission_result(&[id], Vec::new()))
     }
 }

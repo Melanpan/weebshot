@@ -7,7 +7,7 @@ use eframe::egui::{self, RichText, vec2};
 use super::{App, JobState, sidebar::heading};
 use crate::{
     export::{
-        ClipFormat, ClipJob, ExportJob,
+        ClipJob, ExportJob,
         infer::{Backend, Fill, Input, Job, RangeOutput, SourceKind},
     },
     fonts::icon,
@@ -437,43 +437,24 @@ impl App {
         if end - start < 0.05 {
             return Err("The In→Out range is empty".into());
         }
-        let s = &self.settings;
-        let fps = self.player.fps;
-        let (frame_step, max_height) = match format {
-            RangeOutput::Frames => (s.frames.step(fps), s.frames.height),
-            RangeOutput::Gif => (
-                ((fps / f64::from(s.anim_fps.max(1))).round() as u32).max(1),
-                s.anim_height,
-            ),
-            RangeOutput::Webm | RangeOutput::Apng => (1, s.max_height),
+        let audio = self
+            .player
+            .current(TrackKind::Audio)
+            .and_then(|t| t.ff_index);
+        let crop = if self.settings.clip_crop {
+            self.view_crop()
+        } else {
+            None
         };
-        let audio_ff_index = (s.include_audio && format == RangeOutput::Webm)
-            .then(|| self.player.current(TrackKind::Audio)?.ff_index)
-            .flatten();
-        Ok(ClipJob {
-            anime4k: Default::default(),
+        Ok(crate::export::infer::range_frames(
+            &self.settings,
             input,
-            start,
-            end,
-            format: ClipFormat::Frames,
-            stream_copy: false,
-            quality: s.quality,
-            target_mb: None,
-            audio_ff_index,
-            subs: None,
-            crop: if s.clip_crop { self.view_crop() } else { None },
-            max_height,
-            src_height: self.player.video_height,
-            max_fps: None,
-            src_fps: Some(fps),
-            fps: s.anim_fps,
-            anim: s.anim,
-            encoder: s.encoder.clone(),
-            use_gifsicle: false,
-            loop_count: 1,
-            frame_step,
-            frame_prefix: None,
-            output: PathBuf::new(),
-        })
+            (start, end),
+            self.player.fps,
+            self.player.video_height,
+            audio,
+            crop,
+            format,
+        ))
     }
 }

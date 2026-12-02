@@ -43,6 +43,7 @@ const PAGES: &[(&str, &str)] = &[
     ("Auto Stitch", include_str!("../../docs/stitching.md")),
     ("Clips", include_str!("../../docs/clips.md")),
     ("GIFs", include_str!("../../docs/gifs.md")),
+    ("AI tools", include_str!("../../docs/ai.md")),
     (
         "Keyboard shortcuts",
         include_str!("../../docs/shortcuts.md"),
@@ -283,6 +284,7 @@ mod tests {
             "stitching.md",
             "clips.md",
             "gifs.md",
+            "ai.md",
             "shortcuts.md",
             "options.md",
             "troubleshooting.md",

@@ -75,8 +75,8 @@ class Client:
         assert not result.get("isError"), result
         return result.get("structuredContent") or json.loads(result["content"][0]["text"])
 
-    def wait_job(self, job, status="done"):
-        deadline = time.monotonic()+30
+    def wait_job(self, job, status="done", timeout=30):
+        deadline = time.monotonic()+timeout
         while time.monotonic()<deadline:
             result = self.tool("jobs_get", {"job_id": job["job_id"]})
             if result["status"] in ("done", "failed", "cancelled"):
@@ -127,11 +127,43 @@ def fixture(directory):
     return video
 
 
+def ai_models(client, directory):
+    ben3 = next(m for m in client.tool("models_list")["models"] if m["id"] == "ben3")
+    assert ben3["task"] == "matte" and ben3["download_bytes"] > 0, ben3
+    client.tool("ai_run", {"output": str(directory/"x.png"), "model": "nope"}, error=True)
+    if not os.environ.get("WEEBSHOT_TEST_MODELS"):
+        assert ben3["status"] == "not_installed", ben3
+        client.tool("ai_run", {"output": str(directory/"cutout.png")}, error=True)
+        return
+    assert ben3["status"] == "installed", ben3
+    client.tool("ai_run", {"output": str(directory/"cutout.jpg")}, error=True)
+    client.tool("ai_run", {"output": str(directory/"bad.png"), "fill": "green"}, error=True)
+    client.tool("ai_run", {"output": str(directory/"r.mp4"), "source": "range"}, error=True)
+    cutout = directory/"cutout.png"
+    client.wait_job(client.tool("ai_run", {"output": str(cutout), "frame": 8, "backend": "cpu"}), timeout=120)
+    assert cutout.read_bytes()[25] == 6, "expected an RGBA PNG"
+    solid = directory/"solid.png"
+    client.wait_job(client.tool("ai_run", {"output": str(solid), "source": "image",
+                    "image_path": str(cutout), "fill": "#00ff00"}), timeout=120)
+    assert solid.read_bytes()[25] == 2, "expected an RGB PNG"
+    webm = directory/"cutout.webm"
+    client.wait_job(client.tool("ai_run", {"output": str(webm), "source": "range",
+                    "in_seconds": 0, "out_seconds": 0.5}), timeout=300)
+    probe = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries",
+                                     "stream_tags=alpha_mode", "-of", "csv=p=0", str(webm)], text=True)
+    assert "1" in probe, probe
+    folder = directory/"cutout_frames"
+    client.wait_job(client.tool("ai_run", {"output": str(folder), "source": "range",
+                          "in_seconds": 0, "out_seconds": 0.5}), timeout=300)
+    names = sorted(p.name for p in folder.iterdir())
+    assert names == [f"cutout_frames_{n:06}.png" for n in range(4)], names
+
+
 def headless(binary, directory, video, env, log):
     client = Client(binary, ["--headless", "--mcp"], env, log)
     try:
         tools = client.rpc("tools/list", {})["result"]["tools"]
-        assert len(tools) == 29, len(tools)
+        assert len(tools) == 31, len(tools)
         assert all(t["inputSchema"]["additionalProperties"] is False for t in tools)
         client.tool("gui_get_state", error=True)
         client.tool("media_info", error=True)
@@ -211,6 +243,7 @@ def headless(binary, directory, video, env, log):
         psd=directory/"stitch.psd"
         client.wait_job(client.tool("stitch_create",{"output":str(psd),"in_seconds":0,"out_seconds":3,"method":"translation"}))
         assert psd.read_bytes().startswith(b"8BPS")
+        ai_models(client, directory)
         # A long export can be queried and cancelled while the worker is active.
         job = client.tool("export_add", {"output": str(directory/"cancel.mp4"),
                           "settings": {"loop_count": 100, "encoder": {"x264_preset": "veryslow"}}})
@@ -454,7 +487,13 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="weebshot-mcp-test-") as temp:
         directory = Path(temp)
-        env = dict(os.environ, TMPDIR=temp)
+        # A private model store: only WEEBSHOT_TEST_MODELS (a models folder with BEN3
+        # installed by the GUI) makes ai_run runnable.
+        env = dict(os.environ, TMPDIR=temp, XDG_DATA_HOME=str(directory/"data"))
+        models = os.environ.get("WEEBSHOT_TEST_MODELS")
+        if models:
+            (directory/"data"/"weebshot").mkdir(parents=True)
+            (directory/"data"/"weebshot"/"models").symlink_to(os.path.abspath(models))
         env.pop("DISPLAY", None)
         env.pop("WAYLAND_DISPLAY", None)
         video = fixture(directory)

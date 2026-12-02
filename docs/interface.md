@@ -4,7 +4,7 @@
 
 - **Top** — the menu bar: *File*, *Mark*, *Playback*, *Export*, *View*, *Help*.
 - **Middle** — the viewer, with the transport bar under it.
-- **Right** — the side panel with five tabs: **Capture**, **Stitch**, **Media**, **Queue** and **Logs**.
+- **Right** — the side panel with six tabs: **Capture**, **Stitch**, **Media**, **AI**, **Queue** and **Logs**.
 - **Bottom** — the [timeline](timeline.md) and the status bar.
 
 Drag the sidebar's left edge to resize it. Its last selected tab is restored at launch;
@@ -81,6 +81,11 @@ See [Auto Stitch](stitching.md) for the complete workflow.
 
 **Source** shows the filename, resolution, codec, frame rate, duration, and chapter count.
 **Tracks** lets you change the playback audio and subtitles or load an external subtitle file.
+
+## AI
+
+Install optional models and run them on the current frame, the In→Out range or the last
+stitch, for example to remove the background. See [AI tools](ai.md).
 
 ## Queue
 

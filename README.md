@@ -82,6 +82,13 @@ discovery; clear them to search around the playhead.
 
 ![Auto Stitch preview with four selected frames from an upward camera pan and the reconstructed image](docs/images/auto-stitch.jpg)
 
+### AI tools
+
+Optional, installable models that run locally. **BEN3** removes the background from the current
+frame, an In→Out range (WebM with transparency, APNG, GIF or PNG frames) or a stitch result.
+The model (about 415 MB) is downloaded from the **AI** tab when you want it. See
+[AI tools](docs/ai.md).
+
 ### Clips
 
 - WebM (VP9/Opus), MP4 (H.264/AAC), MKV, GIF, animated WebP.
@@ -104,7 +111,7 @@ discovery; clear them to search around the playhead.
 
 ### Other things
 
-- Resizable sidebar with **Capture**, **Stitch**, **Media**, **Queue**, and **Logs** tabs.
+- Resizable sidebar with **Capture**, **Stitch**, **Media**, **AI**, **Queue**, and **Logs** tabs.
   The selected tab is remembered, and Capture shares its output folder with Stitch.
 - Export queue runs in the background, with progress, retry, and a log of every ffmpeg command run.
 - Rebindable shortcuts, a few themes (Gruvbox, Nord, Catppuccin, Dracula), UI scaling.
@@ -138,6 +145,7 @@ The same pages are built into the app (*Help → Documentation*, or F1):
 [Auto Stitch](docs/stitching.md) ·
 [Clips](docs/clips.md) ·
 [GIFs](docs/gifs.md) ·
+[AI tools](docs/ai.md) ·
 [Keyboard shortcuts](docs/shortcuts.md) ·
 [Options & themes](docs/options.md) ·
 [Troubleshooting](docs/troubleshooting.md)

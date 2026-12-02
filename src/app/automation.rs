@@ -414,6 +414,9 @@ impl App {
                 Ok(self.automation_state())
             }
             "export_get_settings" => Ok(mcp::export_settings(&self.settings)),
+            "models_list" => Ok(crate::models::list_json(&crate::models::store::root(
+                self.settings.models_dir.as_deref(),
+            ))),
             "export_set_settings" => {
                 self.settings = mcp::update_settings(&self.settings, &a["settings"])?;
                 Ok(mcp::export_settings(&self.settings))
