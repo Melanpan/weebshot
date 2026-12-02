@@ -102,7 +102,8 @@ used.
 ## Troubleshooting
 
 - **"The AI helper (weebshot-infer) is missing"**: the models run in a separate helper program
-  that ships with packaged builds. When building from source, see `CONTRIBUTING.md`.
+  that ships with packaged builds. When building from source, see `CONTRIBUTING.md`. On a Mac it
+  needs macOS 13.4 or later; the rest of weebshot runs on macOS 12.
 - **Install failed**: check the Logs tab. If the download was interrupted, click **Install**
   again. A damaged install shows **Incomplete** and can be reinstalled the same way.
 - **Slow**: check the Logs tab for "Running model (CPU)". If your GPU should work, update its

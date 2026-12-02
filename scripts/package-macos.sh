@@ -16,6 +16,10 @@ brew_prefix="$(brew --prefix)"
 export LIBRARY_PATH="$brew_prefix/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
 
 cargo build --locked --release
+# The AI model helper: ONNX Runtime is linked in, Dawn (WebGPU on Metal) ships as
+# libwebgpu_dawn.dylib in Frameworks. ONNX Runtime's prebuilt objects target macOS 13.4.
+MACOSX_DEPLOYMENT_TARGET=13.4 \
+    cargo build --locked --release --manifest-path native/infer/Cargo.toml --target-dir target/infer
 version="$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)"
 
 dist="$root/dist"
@@ -43,6 +47,9 @@ PKG_CONFIG_PATH="$(brew --prefix ffmpeg)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_C
 cmake --build "$helper_build" --config Release --parallel
 cmake --install "$helper_build" --config Release --prefix "$helper_stage"
 cp "$helper_stage/bin/weebshot-anime4k" "$app/Contents/MacOS/"
+cp target/infer/release/weebshot-infer "$app/Contents/MacOS/"
+# ort's copy is a symlink into its download cache: copy the file itself.
+cp -L target/infer/release/libwebgpu_dawn.dylib "$app/Contents/Frameworks/"
 cp -r "$helper_stage/licenses" "$app/Contents/Resources/anime4k"
 
 # Icon: build an .icns from the PNG.
@@ -93,6 +100,7 @@ done
 # Rewriting load commands invalidates signatures; ad-hoc sign so Apple Silicon will run it.
 codesign --force --deep --sign - "$app"
 "$app/Contents/MacOS/weebshot-anime4k" probe cpu
+"$app/Contents/MacOS/weebshot-infer" probe
 
 (cd "$dist" && rm -f weebshot-macos-arm64.zip && ditto -c -k --keepParent weebshot.app weebshot-macos-arm64.zip)
 echo "Packaged $dist/weebshot-macos-arm64.zip"

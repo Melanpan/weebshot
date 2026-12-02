@@ -495,10 +495,16 @@ def main():
         # A private model store: only WEEBSHOT_TEST_MODELS (a models folder with BEN3
         # installed by the GUI) makes ai_run runnable.
         env = dict(os.environ, TMPDIR=temp, XDG_DATA_HOME=str(directory/"data"))
+        data = directory/"data"
+        if sys.platform == "win32":
+            env["LOCALAPPDATA"] = str(data)
+        elif sys.platform == "darwin":
+            env["HOME"] = str(directory/"home")
+            data = directory/"home"/"Library"/"Application Support"
         models = os.environ.get("WEEBSHOT_TEST_MODELS")
         if models:
-            (directory/"data"/"weebshot").mkdir(parents=True)
-            (directory/"data"/"weebshot"/"models").symlink_to(os.path.abspath(models))
+            (data/"weebshot").mkdir(parents=True)
+            (data/"weebshot"/"models").symlink_to(os.path.abspath(models), target_is_directory=True)
         env.pop("DISPLAY", None)
         env.pop("WAYLAND_DISPLAY", None)
         video = fixture(directory)

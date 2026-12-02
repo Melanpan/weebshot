@@ -28,7 +28,11 @@ use anyhow::{Context, Result, bail};
 use image::{DynamicImage, GrayImage, ImageDecoder, ImageReader};
 use manifest::{Manifest, Task};
 use matte::Fill;
-use ort::{ep, session::Session, value::Tensor};
+use ort::{
+    ep,
+    session::{Session, builder::AutoDevicePolicy},
+    value::Tensor,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Backend {
@@ -203,6 +207,12 @@ fn session(env: &ort::environment::Environment, model: &Path, gpu: bool) -> Resu
     if gpu {
         builder = builder
             .with_execution_providers([gpu_ep().error_on_failure()])
+            .map_err(ort::Error::<()>::from)?;
+    } else {
+        // ort's default device policy prefers efficiency, which on macOS splits the graph into
+        // ~100 CoreML partitions: 17 GB of memory and 20x slower than the plain CPU provider.
+        builder = builder
+            .with_auto_device(AutoDevicePolicy::PreferCPU)
             .map_err(ort::Error::<()>::from)?;
     }
     Ok(builder.commit_from_file(model)?)

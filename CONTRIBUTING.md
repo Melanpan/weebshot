@@ -153,6 +153,12 @@ Source launches through Cargo find the helper in `target/infer/release`. Keep
 `WEEBSHOT_INFER_VERBOSE=1` prints ONNX Runtime's log, including which nodes ran on which
 backend.
 
+On macOS the build needs the Xcode command line tools (`xcrun`): `build.rs` links clang's
+runtime (`libclang_rt.osx.a`), which ONNX Runtime's prebuilt objects need. Those objects target
+macOS 13.4, so `scripts/package-macos.sh` builds the helper with
+`MACOSX_DEPLOYMENT_TARGET=13.4`; the app bundle keeps it in `Contents/MacOS` and
+`libwebgpu_dawn.dylib` in `Contents/Frameworks`.
+
 On Windows the prebuilt ONNX Runtime needs the MSVC toolset from Visual Studio 2026 (Build Tools
 18.x); VS 2022 fails to link with unresolved `__std_*` symbols. GitHub's `windows-latest` image
 has it.
