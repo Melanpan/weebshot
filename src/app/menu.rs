@@ -9,6 +9,7 @@ use crate::tracks::TrackKind;
 impl App {
     /// Menu entry with its shortcut on the right; queues the action when clicked.
     fn menu_item(&mut self, ui: &mut egui::Ui, action: Action, label: &str, enabled: bool) {
+        let enabled = enabled && !(self.is_image() && action.needs_video());
         let shortcut = self.settings.keymap.text(action);
         let button = egui::Button::new(label).shortcut_text(shortcut);
         if ui.add_enabled(enabled, button).clicked() {
@@ -46,6 +47,17 @@ impl App {
                         self.open(&p);
                     }
                 });
+                let paste = egui::Button::new("Paste picture or file")
+                    .shortcut_text(crate::keymap::Binding::ctrl(egui::Key::V).to_string());
+                if ui
+                    .add(paste)
+                    .on_hover_text(
+                        "Open the picture on the clipboard, or a copied video or image file",
+                    )
+                    .clicked()
+                {
+                    self.paste();
+                }
                 self.menu_item(ui, Action::LoadSubtitle, "Load subtitle file…", loaded);
                 self.menu_item(ui, Action::Close, "Close", loaded);
                 ui.separator();
@@ -59,47 +71,49 @@ impl App {
                 self.menu_item(ui, Action::Quit, "Quit", true);
             });
 
-            ui.menu_button("Mark", |ui| {
-                self.menu_item(ui, Action::SetIn, "Set In", loaded);
-                self.menu_item(ui, Action::SetOut, "Set Out", loaded);
-                self.menu_item(ui, Action::MarkSubtitleLine, "Mark subtitle line", loaded);
-                self.menu_item(ui, Action::ClearInOut, "Clear In/Out", self.has_range());
-                ui.separator();
-                self.menu_item(ui, Action::GoToIn, "Go to In", self.in_point.is_some());
-                self.menu_item(ui, Action::GoToOut, "Go to Out", self.out_point.is_some());
-                ui.separator();
-                let label = if self.looping {
-                    &format!("{} Loop In→Out", crate::fonts::icon::CHECK)
-                } else {
-                    "Loop In→Out"
-                };
-                self.menu_item(ui, Action::ToggleLoop, label, loaded);
-            });
+            // A still image has nothing to mark or play.
+            if !self.is_image() {
+                ui.menu_button("Mark", |ui| {
+                    self.menu_item(ui, Action::SetIn, "Set In", loaded);
+                    self.menu_item(ui, Action::SetOut, "Set Out", loaded);
+                    self.menu_item(ui, Action::MarkSubtitleLine, "Mark subtitle line", loaded);
+                    self.menu_item(ui, Action::ClearInOut, "Clear In/Out", self.has_range());
+                    ui.separator();
+                    self.menu_item(ui, Action::GoToIn, "Go to In", self.in_point.is_some());
+                    self.menu_item(ui, Action::GoToOut, "Go to Out", self.out_point.is_some());
+                    ui.separator();
+                    let label = if self.looping {
+                        &format!("{} Loop In→Out", crate::fonts::icon::CHECK)
+                    } else {
+                        "Loop In→Out"
+                    };
+                    self.menu_item(ui, Action::ToggleLoop, label, loaded);
+                });
 
-            ui.menu_button("Playback", |ui| {
-                let play = if self.player.paused { "Play" } else { "Pause" };
-                self.menu_item(ui, Action::PlayPause, play, loaded);
-                ui.separator();
-                self.menu_item(ui, Action::FrameBack, "Previous frame", loaded);
-                self.menu_item(ui, Action::FrameForward, "Next frame", loaded);
-                self.menu_item(ui, Action::SeekBackSmall, "Back (small step)", loaded);
-                self.menu_item(ui, Action::SeekForwardSmall, "Forward (small step)", loaded);
-                self.menu_item(ui, Action::SeekBackBig, "Back (big step)", loaded);
-                self.menu_item(ui, Action::SeekForwardBig, "Forward (big step)", loaded);
-                ui.separator();
-                self.menu_item(ui, Action::PrevSubtitle, "Previous subtitle line", loaded);
-                self.menu_item(ui, Action::NextSubtitle, "Next subtitle line", loaded);
-                ui.separator();
-                for (kind, label) in [
-                    (TrackKind::Audio, "Audio track"),
-                    (TrackKind::Sub, "Subtitle track"),
-                ] {
-                    ui.add_enabled_ui(loaded, |ui| {
-                        ui.menu_button(label, |ui| self.track_list(ui, kind));
-                    });
-                }
-            });
-
+                ui.menu_button("Playback", |ui| {
+                    let play = if self.player.paused { "Play" } else { "Pause" };
+                    self.menu_item(ui, Action::PlayPause, play, loaded);
+                    ui.separator();
+                    self.menu_item(ui, Action::FrameBack, "Previous frame", loaded);
+                    self.menu_item(ui, Action::FrameForward, "Next frame", loaded);
+                    self.menu_item(ui, Action::SeekBackSmall, "Back (small step)", loaded);
+                    self.menu_item(ui, Action::SeekForwardSmall, "Forward (small step)", loaded);
+                    self.menu_item(ui, Action::SeekBackBig, "Back (big step)", loaded);
+                    self.menu_item(ui, Action::SeekForwardBig, "Forward (big step)", loaded);
+                    ui.separator();
+                    self.menu_item(ui, Action::PrevSubtitle, "Previous subtitle line", loaded);
+                    self.menu_item(ui, Action::NextSubtitle, "Next subtitle line", loaded);
+                    ui.separator();
+                    for (kind, label) in [
+                        (TrackKind::Audio, "Audio track"),
+                        (TrackKind::Sub, "Subtitle track"),
+                    ] {
+                        ui.add_enabled_ui(loaded && !self.is_image(), |ui| {
+                            ui.menu_button(label, |ui| self.track_list(ui, kind));
+                        });
+                    }
+                });
+            }
             ui.menu_button("Export", |ui| {
                 self.menu_item(ui, Action::Screenshot, "Screenshot", loaded);
                 self.menu_item(ui, Action::CopyScreenshot, "Copy screenshot", loaded);

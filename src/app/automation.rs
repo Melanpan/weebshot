@@ -215,7 +215,7 @@ impl App {
         }
     }
     fn automation_state(&self) -> Value {
-        json!({"output_base_directory":std::env::current_dir().ok(),"media_revision":self.automation.media_revision,"ffmpeg_path":self.tools.ffmpeg,"gui":true,"media":self.player.file,"position_seconds":self.player.time,"duration_seconds":self.player.duration,"fps":self.player.fps,"paused":self.player.paused,"in_seconds":self.in_point,"out_seconds":self.out_point,"tracks":self.automation_tracks(),"settings":mcp::export_settings(&self.settings),"preparing":self.automation.prepare.is_some(),"automation_error":self.automation.error,"jobs":self.jobs.iter().map(|j|json!({"job_id":j.id,"output":j.output,"progress":j.progress,"status":match j.state{JobState::Queued=>"queued",JobState::Running{..}=>"running",JobState::Done=>"done",JobState::Failed(_)=>"failed"}})).collect::<Vec<_>>()})
+        json!({"output_base_directory":std::env::current_dir().ok(),"media_revision":self.automation.media_revision,"ffmpeg_path":self.tools.ffmpeg,"gui":true,"media":self.player.file,"kind":self.player.loaded.then_some(if self.player.image{"image"}else{"video"}),"position_seconds":self.player.time,"duration_seconds":self.player.duration,"fps":self.player.fps,"paused":self.player.paused,"in_seconds":self.in_point,"out_seconds":self.out_point,"tracks":self.automation_tracks(),"settings":mcp::export_settings(&self.settings),"preparing":self.automation.prepare.is_some(),"automation_error":self.automation.error,"jobs":self.jobs.iter().map(|j|json!({"job_id":j.id,"output":j.output,"progress":j.progress,"status":match j.state{JobState::Queued=>"queued",JobState::Running{..}=>"running",JobState::Done=>"done",JobState::Failed(_)=>"failed"}})).collect::<Vec<_>>()})
     }
     fn automation_tracks(&self) -> Value {
         mcp::identifiers::gui_tracks(&self.player.tracks, self.player.aid, self.player.sid)
@@ -282,6 +282,7 @@ impl App {
                     .and_then(|t| t.ff_index),
                 subtitle: None,
                 external_subtitle: None,
+                image: self.player.image,
             }),
             settings: self.settings.clone(),
             time: self.player.time,
@@ -317,7 +318,7 @@ impl App {
             "media_info" => {
                 ensure!(self.player.file.is_some(), "Open media first");
                 Ok(
-                    json!({"path":self.player.file,"duration_seconds":self.player.duration,"fps":self.player.fps,"width":self.player.video_width,"height":self.player.video_height,"codec":self.player.video_codec,"track_id_namespace":"mpv","tracks":self.automation_tracks()}),
+                    json!({"path":self.player.file,"kind":if self.player.image{"image"}else{"video"},"duration_seconds":self.player.duration,"fps":self.player.fps,"width":self.player.video_width,"height":self.player.video_height,"codec":self.player.video_codec,"track_id_namespace":"mpv","tracks":self.automation_tracks()}),
                 )
             }
             "media_tracks" => Ok(
@@ -358,6 +359,7 @@ impl App {
                 )
             }
             "timeline_seek" => {
+                ensure!(!self.is_image(), "{}", mcp::IMAGE_HAS_NO_TIMELINE);
                 let t = self.automation_time(a)?;
                 self.stop_shuttle();
                 self.play_until = None;
@@ -366,6 +368,7 @@ impl App {
             }
             "timeline_set_range" | "timeline_set_in" | "timeline_set_out" => {
                 self.automation_protect(a)?;
+                ensure!(!self.is_image(), "{}", mcp::IMAGE_HAS_NO_TIMELINE);
                 let start = if name == "timeline_set_in" {
                     Some(a["seconds"].as_f64().unwrap_or(self.player.time))
                 } else {
@@ -398,6 +401,7 @@ impl App {
                 self.stop_shuttle();
                 self.play_until = None;
                 ensure!(self.player.file.is_some(), "Open media first");
+                ensure!(!self.is_image(), "{}", mcp::IMAGE_HAS_NO_TIMELINE);
                 match a["action"].as_str().unwrap() {
                     "play" => self.player.set_pause(false),
                     "pause" => self.player.set_pause(true),

@@ -9,6 +9,7 @@ use image::RgbaImage;
 use super::{App, JobState};
 use crate::{
     export::{self, SubMode, ffmpeg::StillJob},
+    log,
     settings::ShotFormat,
 };
 
@@ -61,7 +62,131 @@ pub(super) fn read_image(path: &Path) -> Result<RgbaImage, String> {
         .map_err(|error| error.to_string())
 }
 
+/// Where pasted pictures are saved so they can be opened like any other file.
+pub(super) fn pasted_dir() -> PathBuf {
+    std::env::temp_dir().join("weebshot-pasted")
+}
+
+/// A copied file (a path, or a `file://` URI from a file manager) as a local path.
+fn pasted_path(text: &str) -> Option<PathBuf> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = line.trim_matches('"');
+    let path = match line.strip_prefix("file://") {
+        // `file:///home/…`, or `file://localhost/…`; Windows URIs look like `file:///C:/…`.
+        Some(rest) => {
+            let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+            let decoded = percent_decode(rest)?;
+            if cfg!(windows) {
+                PathBuf::from(decoded.trim_start_matches('/'))
+            } else {
+                PathBuf::from(decoded)
+            }
+        }
+        None => PathBuf::from(line),
+    };
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let known = super::VIDEO_EXTENSIONS
+        .iter()
+        .chain(super::IMAGE_EXTENSIONS)
+        .any(|e| *e == ext);
+    (known && path.is_file()).then_some(path)
+}
+
+fn percent_decode(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        if b == b'%' {
+            let hex = [bytes.next()?, bytes.next()?];
+            out.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+        } else {
+            out.push(b);
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 impl App {
+    /// Ctrl+V on the editor (not in a text field): open the pasted picture, or the video or
+    /// image whose file was copied.
+    pub(super) fn handle_paste(&mut self, ctx: &egui::Context) {
+        let pasted = ctx.input(|i| {
+            i.events.iter().rev().find_map(|event| match event {
+                egui::Event::PasteImage(image) => Some(Err(image.clone())),
+                egui::Event::Paste(text) => Some(Ok(text.clone())),
+                _ => None,
+            })
+        });
+        match pasted {
+            Some(Err(image)) => {
+                let rgba = image
+                    .pixels
+                    .iter()
+                    .flat_map(|p| p.to_srgba_unmultiplied())
+                    .collect();
+                self.open_pasted_image(image.size[0] as u32, image.size[1] as u32, rgba);
+            }
+            Some(Ok(text)) => {
+                if let Some(path) = pasted_path(&text) {
+                    self.open(&path);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// File → Paste: the clipboard's picture, or the file copied in a file manager.
+    pub(super) fn paste(&mut self) {
+        let clipboard = match self.clipboard.backend() {
+            Ok(clipboard) => clipboard,
+            Err(error) => return self.error(format!("Could not read the clipboard: {error}")),
+        };
+        if let Ok(files) = clipboard.get().file_list()
+            && let Some(path) = files.iter().find_map(|f| pasted_path(&f.to_string_lossy()))
+        {
+            return self.open(&path);
+        }
+        if let Ok(image) = clipboard.get_image() {
+            let (width, height) = (image.width as u32, image.height as u32);
+            return self.open_pasted_image(width, height, image.bytes.into_owned());
+        }
+        if let Ok(text) = clipboard.get_text()
+            && let Some(path) = pasted_path(&text)
+        {
+            return self.open(&path);
+        }
+        self.error("The clipboard has no picture or video file");
+    }
+
+    fn open_pasted_image(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
+        let Some(image) = RgbaImage::from_raw(width, height, rgba) else {
+            return self.error("The pasted picture is malformed");
+        };
+        let dir = pasted_dir();
+        let saved = std::fs::create_dir_all(&dir)
+            .map_err(|e| e.to_string())
+            .and_then(|()| {
+                let path = crate::util::unique_path(&dir, "pasted", "png");
+                // Screenshots are opaque: keep them RGB, which is smaller and shows as a plain
+                // picture rather than an image with (unused) transparency.
+                let saved = if image.pixels().all(|p| p[3] == 255) {
+                    image::DynamicImage::ImageRgba8(image)
+                        .into_rgb8()
+                        .save(&path)
+                } else {
+                    image.save(&path)
+                };
+                saved.map(|()| path).map_err(|e| e.to_string())
+            });
+        match saved {
+            Ok(path) => {
+                log::info("app", format!("pasted {width}×{height} image"));
+                self.open(&path);
+            }
+            Err(error) => self.error(format!("Could not keep the pasted picture: {error}")),
+        }
+    }
+
     fn image_copy_pending(&self) -> bool {
         self.clipboard.image.is_some()
             || self.jobs.iter().any(|job| {
@@ -208,6 +333,32 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pasted_text_opens_only_existing_media_files() {
+        let dir = std::env::temp_dir().join(format!("weebshot-paste-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a b.png");
+        std::fs::write(&file, b"x").unwrap();
+        let shown = file.to_str().unwrap();
+        assert_eq!(pasted_path(shown), Some(file.clone()));
+        assert_eq!(pasted_path(&format!("\"{shown}\"\n")), Some(file.clone()));
+        if !cfg!(windows) {
+            let uri = format!("file://{}", shown.replace(' ', "%20"));
+            assert_eq!(pasted_path(&uri), Some(file.clone()));
+        }
+        assert_eq!(pasted_path("just some text"), None);
+        assert_eq!(
+            pasted_path(&dir.join("missing.png").to_string_lossy()),
+            None
+        );
+        let notes = dir.join("notes.txt");
+        std::fs::write(&notes, b"x").unwrap();
+        assert_eq!(pasted_path(&notes.to_string_lossy()), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(percent_decode("%E2%9C%93%2"), None);
+        assert_eq!(percent_decode("%E2%9C%93").as_deref(), Some("✓"));
+    }
 
     #[test]
     fn waits_for_every_requested_clip_and_ignores_unrelated_jobs() {

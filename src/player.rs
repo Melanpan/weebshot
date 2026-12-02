@@ -89,6 +89,11 @@ pub struct Player {
     pub video_codec: Option<String>,
     /// Frames per second of the video (container value, falling back to 23.976).
     pub fps: f64,
+    /// The file is a single still picture (PNG, JPEG, …) rather than a video. Animated
+    /// images (GIF, APNG, animated WebP) are videos.
+    pub image: bool,
+    /// mpv has finished opening `file` (its tracks, size and `image` are known).
+    pub loaded: bool,
     /// (start time, title)
     pub chapters: Vec<(f64, String)>,
     /// A seek has been sent and mpv hasn't shown the resulting frame yet.
@@ -146,6 +151,8 @@ impl Player {
             // Screenshots need CPU-readable frames, including with CUDA/NVDEC.
             init.set_option("hwdec", hwdec_mode(settings.hwdec))?;
             init.set_option("keep-open", "yes")?;
+            // A still image stays on screen instead of "playing" for a second.
+            init.set_option("image-display-duration", "inf")?;
             init.set_option("idle", "yes")?;
             init.set_option("hr-seek", "yes")?;
             init.set_option("audio-display", "no")?;
@@ -217,6 +224,8 @@ impl Player {
             video_width: None,
             video_codec: None,
             fps: 24000.0 / 1001.0,
+            image: false,
+            loaded: false,
             chapters: Vec::new(),
             seek_in_flight: None,
             pending_seek: None,
@@ -265,6 +274,8 @@ impl Player {
         self.video_height = None;
         self.video_codec = None;
         self.fps = 24000.0 / 1001.0;
+        self.image = false;
+        self.loaded = false;
         // Track ids are per-file; whatever we'd loaded no longer applies.
         self.edited_sub = None;
         self.sid_before_edit = None;
@@ -305,6 +316,8 @@ impl Player {
         self.video_height = None;
         self.video_width = None;
         self.video_codec = None;
+        self.image = false;
+        self.loaded = false;
         self.edited_sub = None;
         self.sid_before_edit = None;
     }
@@ -465,6 +478,13 @@ impl Player {
             .filter(|f| *f > 1.0 && *f < 500.0)
             .unwrap_or(24000.0 / 1001.0);
         self.video_codec = self.mpv.get_property::<String>("video-codec").ok();
+        // Cover art next to an audio track is also an "image"; that file is music, not a picture.
+        self.image = self
+            .mpv
+            .get_property::<bool>("current-tracks/video/image")
+            .unwrap_or(false)
+            && !self.tracks.iter().any(|t| t.kind == TrackKind::Audio);
+        self.loaded = true;
         let n = self
             .mpv
             .get_property::<i64>("chapter-list/count")
@@ -485,9 +505,13 @@ impl Player {
         log::info(
             "player",
             format!(
-                "loaded: {} @ {:.3} fps, {} tracks, {} chapters",
+                "loaded: {} {}, {} tracks, {} chapters",
                 self.video_codec.as_deref().unwrap_or("?"),
-                self.fps,
+                if self.image {
+                    "(still)".to_owned()
+                } else {
+                    format!("@ {:.3} fps", self.fps)
+                },
                 self.tracks.len(),
                 self.chapters.len()
             ),

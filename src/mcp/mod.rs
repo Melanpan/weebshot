@@ -11,7 +11,10 @@ mod tools;
 mod visual;
 
 use anyhow::Result;
-pub use engine::{Engine, Media, export_settings, input_path, position, range, update_settings};
+pub use engine::{
+    Engine, IMAGE_HAS_NO_TIMELINE, Media, export_settings, input_path, position, range,
+    update_settings,
+};
 use rmcp::{ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

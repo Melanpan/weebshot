@@ -6,8 +6,8 @@ Default bindings. Every one can be changed in *Options → Shortcuts*; the help 
 
 | Action | Shortcut |
 | --- | --- |
-| Open video | `Ctrl+O` |
-| Close video | `Ctrl+W` |
+| Open video or image | `Ctrl+O` |
+| Close | `Ctrl+W` |
 | Load subtitle file… | `Ctrl+Shift+O` |
 | Quit | `Ctrl+Q` |
 | Options | `Ctrl+,` |

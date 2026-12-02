@@ -89,8 +89,8 @@ background-removal model. It's off until you install it (a 415 MB download, in
 *Options → AI models*) and then runs offline on your own machine, on the GPU if it has a usable
 one.
 
-- Works on the current frame, an In→Out range (WebM with transparency, APNG, GIF or PNG frames)
-  or a stitch result, with a transparent or solid-colour background.
+- Works on the current frame, an In→Out range (WebM with transparency, APNG, GIF or PNG frames),
+  a stitch result, or an image you open or paste, with a transparent or solid-colour background.
 - **Preview** (`Ctrl+B`) shows the result on the paused frame before you save anything.
 - **PSD** (`Alt+B`) saves the untouched frame with the mask as a layer mask, so you can clean up
   the edges by hand.
@@ -123,6 +123,8 @@ See [AI tools](docs/ai.md).
   The selected tab is remembered, and Capture shares its output folder with Stitch.
 - Export queue runs in the background, with progress, retry, and a log of every ffmpeg command run.
 - Rebindable shortcuts, a few themes (Gruvbox, Nord, Catppuccin, Dracula), UI scaling.
+- Opens still images too (PNG, JPEG, WebP, AVIF, BMP, TIFF, or pasted with Ctrl+V), to convert,
+  crop, upscale or cut out without a timeline in the way.
 - Built-in documentation (F1) that reflects your current key bindings.
 - A short sound when a screenshot or export finishes.
 

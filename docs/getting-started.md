@@ -22,6 +22,23 @@ animated WebP) out of anime episodes — with or without the subtitles burned in
 Exports run in the background; watch them in the **Queue** tab of the side panel (or the progress
 wheel in the status bar).
 
+## Pictures
+
+Weebshot also opens still images (PNG, JPEG, WebP, AVIF, BMP, TIFF), mostly so you can run the
+[AI tools](ai.md) on artwork or screenshots taken elsewhere. Open one like a video, drop it on the
+window, or paste it: with a picture on the clipboard, press Ctrl+V over the window (or use
+*File → Paste picture or file*). A copied image or video *file* opens the same way.
+
+An image has no timeline, so the timeline, playback controls, clips and Stitch are hidden or
+disabled. What's left:
+
+- **Capture** saves it again in another format, cropped to the zoomed view or upscaled with Anime4K.
+- **AI** works on the image: Preview, Remove Background, Copy and PSD.
+
+Results are named after the image (`artwork_cutout.png`) and saved next to it. A pasted picture
+has no folder of its own, so its results go to your *Pictures* folder unless you chose an output
+folder. Animated GIF, APNG and WebP open as videos.
+
 ## What you need
 
 Nothing extra: the downloads include everything (see [Installing & updating](install.md)).
@@ -42,5 +59,5 @@ the same files as this documentation, and every shortcut shown matches your curr
 
 ## Where files go
 
-By default, next to the video you opened. Change it under **Output destination** in Capture or Stitch or in
+By default, next to the video or image you opened. Change it under **Output destination** in Capture or Stitch or in
 *Options → General*, where you can also change the file name pattern.

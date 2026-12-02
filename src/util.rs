@@ -137,6 +137,33 @@ pub fn reveal(dir: &Path, file: Option<&Path>) {
     }
 }
 
+/// The user's Pictures folder (falling back to their home folder), for results of pasted images.
+pub fn pictures_dir() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(find_pictures_dir).clone()
+}
+
+fn find_pictures_dir() -> PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    // On Linux the folder can be renamed (or translated); xdg-user-dirs knows where it is.
+    #[cfg(target_os = "linux")]
+    if let Ok(out) = std::process::Command::new("xdg-user-dir")
+        .arg("PICTURES")
+        .output()
+        && out.status.success()
+    {
+        let dir = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        if dir.is_dir() && dir != home {
+            return dir;
+        }
+    }
+    Some(home.join("Pictures"))
+        .filter(|dir| dir.is_dir())
+        .unwrap_or(home)
+}
+
 pub fn human_size(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1024.0 * 1024.0 {

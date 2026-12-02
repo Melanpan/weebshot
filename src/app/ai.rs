@@ -464,15 +464,22 @@ impl App {
         heading(ui, spec.task.label());
         let has_stitch = self.stitch_for_ai().is_some();
         let has_range = self.player.file.is_some() && self.has_range();
+        let image = self.is_image();
         let options = self.settings.ai.model_mut(spec);
         ui.horizontal_wrapped(|ui| {
             ui.weak("Source");
-            ui.selectable_value(&mut options.source, SourceKind::Frame, "Current frame");
-            ui.add_enabled_ui(has_range, |ui| {
-                ui.selectable_value(&mut options.source, SourceKind::Range, "In→Out")
-                    .on_hover_text("Every frame of the marked range")
-                    .on_disabled_hover_text("Set In/Out on the timeline first (I / O)");
-            });
+            ui.selectable_value(
+                &mut options.source,
+                SourceKind::Frame,
+                if image { "Image" } else { "Current frame" },
+            );
+            if !image {
+                ui.add_enabled_ui(has_range, |ui| {
+                    ui.selectable_value(&mut options.source, SourceKind::Range, "In→Out")
+                        .on_hover_text("Every frame of the marked range")
+                        .on_disabled_hover_text("Set In/Out on the timeline first (I / O)");
+                });
+            }
             ui.add_enabled_ui(has_stitch, |ui| {
                 ui.selectable_value(&mut options.source, SourceKind::Stitch, "Stitch result")
                     .on_disabled_hover_text("Stitch something first (Stitch tab)");
@@ -876,7 +883,7 @@ impl App {
                     Ok(captured) => captured,
                     Err(e) => return self.error(e),
                 };
-                let base = expand_template(&self.settings.shot_template, &self.template_vars(&[]));
+                let base = self.still_base();
                 let output =
                     (!copy).then(|| self.available_output(&dir, &format!("{base}_{suffix}"), ext));
                 (Input::Frame(frame), video, output)

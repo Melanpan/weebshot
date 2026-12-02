@@ -471,6 +471,7 @@ fn export_capacity_is_bounded_and_queued_and_running_jobs_cancel_cleanly() {
         audio: None,
         subtitle: None,
         external_subtitle: None,
+        image: false,
     });
     let mut ids = Vec::new();
     for n in 0..2 {

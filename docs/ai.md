@@ -44,6 +44,8 @@ keeps its own settings, so switching models never mixes up their options.
      tab, only the visible part is used.
    - **In→Out**: every frame of the marked range (see [Clips](clips.md) for marking).
    - **Stitch result**: the last finished [stitch](stitching.md).
+   - **Image**: shown instead of *Current frame* when a picture is open. Open an image file, or
+     paste one with Ctrl+V (see [Pictures](getting-started.md#pictures)).
 2. Choose the **Background**: **Transparent**, or a solid **Colour**, for example green for
    keying in a video editor.
 3. Click **Remove Background** ([B](key:AiRun)). For a single frame or a stitch, **Copy**

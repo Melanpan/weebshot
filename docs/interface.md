@@ -11,6 +11,10 @@ Drag the sidebar's left edge to resize it. Its last selected tab is restored at 
 Capture opens by default. Switching tabs or capture modes preserves their settings.
 Options, Help, About and the update window open as separate windows.
 
+With a still image open (see [Pictures](getting-started.md#pictures)) the timeline, the *Mark* and
+*Playback* menus and the playback controls are hidden. The transport bar shows the picture's size
+and format, and keeps the zoom controls.
+
 ## Status bar
 
 From left to right:

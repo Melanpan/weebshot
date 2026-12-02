@@ -164,6 +164,35 @@ def ai_models(client, directory):
     assert names == [f"cutout_frames_{n:06}.png" for n in range(4)], names
 
 
+def still_image(client, directory, video):
+    """Images open without a timeline: only stills (and AI on the image) apply."""
+    still = directory/"still.png"
+    if not still.exists():
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-frames:v", "1", str(still)],
+                       check=True)
+    state = client.tool("media_open", {"path": str(still), "replace_selection": True})
+    assert state.get("kind") == "image", state
+    for name, arguments in [("timeline_seek", {"seconds": 0}),
+                            ("timeline_set_in", {"seconds": 0, "replace_selection": True}),
+                            ("playback_control", {"action": "step"}),
+                            ("export_add", {"output": str(directory/"still.mp4")}),
+                            ("stitch_create", {"output": str(directory/"still-stitch.png")}),
+                            ("screenshot_extract", {"output": str(directory/"x.png"), "seconds": 1})]:
+        client.tool(name, arguments, error=True)
+    converted = directory/"still-converted.jpg"
+    client.wait_job(client.tool("screenshot_extract", {"output": str(converted), "subtitles": False}))
+    assert converted.read_bytes()[:2] == b"\xff\xd8", "expected a JPEG"
+    cropped = directory/"still-crop.png"
+    client.wait_job(client.tool("screenshot_extract", {"output": str(cropped), "subtitles": False,
+                    "crop": {"x": 4, "y": 4, "w": 32, "h": 24}}))
+    assert struct.unpack(">II", cropped.read_bytes()[16:24]) == (32, 24)
+    if os.environ.get("WEEBSHOT_TEST_MODELS"):
+        cutout = directory/"still_cutout.png"
+        client.wait_job(client.tool("ai_run", {"output": str(cutout), "backend": "cpu"}), timeout=120)
+        assert cutout.read_bytes()[25] == 6, "expected an RGBA PNG"
+    client.tool("media_close", {"replace_selection": True})
+
+
 def headless(binary, directory, video, env, log):
     client = Client(binary, ["--headless", "--mcp"], env, log)
     try:
@@ -268,6 +297,7 @@ def headless(binary, directory, video, env, log):
         gone.unlink()
         client.wait_job(client.tool("screenshot_extract", {"output": str(directory/"failed.png")}), "failed")
         client.tool("media_close",{"replace_selection":True})
+        still_image(client, directory, video)
         media_dir=directory/"media-checks"
         media_dir.mkdir()
         from test_mcp_media import exercise, stitch
@@ -369,6 +399,20 @@ def gui(binary, directory, video, env, log):
             raise AssertionError("GUI did not recover the stale socket; inspect test log")
         client = Client(binary, ["--mcp", "--mcp-socket", str(socket)], env, log)
         assert client.tool("gui_get_state")["gui"]
+        still = directory/"gui-still.png"
+        subprocess.run(["ffmpeg", "-v", "error", "-i", str(video), "-frames:v", "1", str(still)],
+                       check=True)
+        client.tool("gui_open_media", {"path": str(still)})
+        deadline = time.monotonic()+10
+        while client.tool("gui_get_state").get("kind") != "image":
+            assert time.monotonic()<deadline, "GUI did not open the image"
+            time.sleep(.1)
+        client.tool("gui_seek", {"seconds": 0}, error=True)
+        client.tool("gui_set_range", {"in_seconds": 0, "out_seconds": 1}, error=True)
+        shot = directory/"gui-still-out.png"
+        client.wait_job(client.tool("screenshot_extract", {"output": str(shot), "subtitles": False}))
+        assert struct.unpack(">II", shot.read_bytes()[16:24]) == (128, 96)
+        client.tool("media_close", {"replace_selection": True})
         prepared = client.tool("gui_prepare_export", {"media": str(video), "in_seconds": .5,
                  "out_seconds": 2, "seek_to_in": True, "settings": {"clip_format": "Gif", "anim_fps": 8}})
         deadline = time.monotonic()+10

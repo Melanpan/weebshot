@@ -230,8 +230,10 @@ impl App {
     pub(super) fn viewer(&mut self, ui: &mut egui::Ui) {
         let full = ui.available_rect_before_wrap();
         let transport_width = full.width() - 2.0 * TRANSPORT_INSET.x;
-        let single_row = transport_width >= TRANSPORT_SINGLE_ROW_WIDTH;
-        let scroll_rows = transport_width < TRANSPORT_GROUP_WIDTH;
+        // An image only has the zoom controls: they always fit on one row.
+        let image = self.is_image();
+        let single_row = image || transport_width >= TRANSPORT_SINGLE_ROW_WIDTH;
+        let scroll_rows = !image && transport_width < TRANSPORT_GROUP_WIDTH;
         let scroll_style = egui::style::ScrollStyle::solid();
         let row_height = if scroll_rows {
             TRANSPORT_HEIGHT + scroll_style.allocated_width()
@@ -262,7 +264,7 @@ impl App {
             if let Some(preview) = self.timeline.marker_preview {
                 self.marker_overlay(ui, video_rect, preview);
             }
-            if response.clicked() {
+            if response.clicked() && !image {
                 self.pending.push(Action::PlayPause);
             }
             // Drag (or middle-drag) to pan when the picture is bigger than the viewer.
@@ -289,7 +291,7 @@ impl App {
             p.text(
                 video_rect.center() - vec2(0.0, 12.0),
                 Align2::CENTER_CENTER,
-                "Drop an episode here",
+                "Drop an episode or image here",
                 FontId::proportional(24.0),
                 self.palette.fg_dim,
             );
@@ -297,7 +299,7 @@ impl App {
             p.text(
                 video_rect.center() + vec2(0.0, 18.0),
                 Align2::CENTER_CENTER,
-                format!("or click to open ({open})  ·  F1 for help"),
+                format!("or click to open ({open}), paste a picture  ·  F1 for help"),
                 FontId::proportional(14.0),
                 self.palette.fg_dim,
             );
@@ -315,9 +317,17 @@ impl App {
                     .max_rect(transport_rect.shrink2(TRANSPORT_INSET))
                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
             );
-            self.transport_playback(&mut row);
+            if image {
+                self.image_info(&mut row);
+            } else {
+                self.transport_playback(&mut row);
+            }
             row.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                self.transport_controls(ui);
+                if image {
+                    self.view_zoom_controls(ui, true);
+                } else {
+                    self.transport_controls(ui);
+                }
             });
         } else {
             for (index, layout) in [
@@ -429,12 +439,14 @@ impl App {
 
     /// Right-click menu on the preview.
     fn viewer_menu(&mut self, ui: &mut egui::Ui, t: f64) {
-        ui.label(
-            RichText::new(fmt_timecode(t, self.player.fps))
-                .monospace()
-                .weak(),
-        );
-        ui.separator();
+        if !self.is_image() {
+            ui.label(
+                RichText::new(fmt_timecode(t, self.player.fps))
+                    .monospace()
+                    .weak(),
+            );
+            ui.separator();
+        }
         ui.menu_button("Zoom", |ui| {
             let zooms = [
                 (ViewZoom::Fit, "Fit"),
@@ -474,13 +486,16 @@ impl App {
             self.pending.push(Action::Fullscreen);
         }
         ui.separator();
-        let mut subs = self.settings.show_subs_preview;
-        if ui.checkbox(&mut subs, "Show subtitles").changed() {
-            self.pending.push(Action::ToggleSubtitles);
+        let image = self.is_image();
+        if !image {
+            let mut subs = self.settings.show_subs_preview;
+            if ui.checkbox(&mut subs, "Show subtitles").changed() {
+                self.pending.push(Action::ToggleSubtitles);
+            }
+            ui.menu_button("Audio track", |ui| self.track_list(ui, TrackKind::Audio));
+            ui.menu_button("Subtitle track", |ui| self.track_list(ui, TrackKind::Sub));
+            ui.separator();
         }
-        ui.menu_button("Audio track", |ui| self.track_list(ui, TrackKind::Audio));
-        ui.menu_button("Subtitle track", |ui| self.track_list(ui, TrackKind::Sub));
-        ui.separator();
         for (action, label) in [
             (Action::Screenshot, "Screenshot"),
             (Action::AutoStitch, "Auto Stitch…"),
@@ -490,6 +505,9 @@ impl App {
             (Action::SetOut, "Set Out here"),
             (Action::MarkSubtitleLine, "Mark subtitle line"),
         ] {
+            if image && (action.needs_video() || action == Action::ScreenshotClean) {
+                continue;
+            }
             if ui
                 .add(egui::Button::new(label).shortcut_text(self.settings.keymap.text(action)))
                 .clicked()
@@ -497,7 +515,7 @@ impl App {
                 self.pending.push(action);
             }
         }
-        if ui.button("Copy timecode").clicked() {
+        if !image && ui.button("Copy timecode").clicked() {
             ui.ctx().copy_text(fmt_time(t));
         }
         ui.separator();
@@ -570,29 +588,7 @@ impl App {
             self.player.set_volume(self.settings.volume);
         }
         ui.separator();
-        // Viewer zoom: right-to-left layout, so these read  −  [Fit]  +
-        ui.add_enabled_ui(loaded, |ui| {
-            self.action_button(ui, Action::ViewZoomIn, icon::ZOOM_IN);
-            let label = self.zoom_label();
-            ui.menu_button(label, |ui| {
-                for (z, text) in [
-                    (ViewZoom::Fit, "Fit"),
-                    (ViewZoom::Scale(0.5), "50%"),
-                    (ViewZoom::Scale(1.0), "100% (pixel-exact)"),
-                    (ViewZoom::Scale(2.0), "200%"),
-                    (ViewZoom::Fill, "Fill (crop)"),
-                ] {
-                    if ui.radio(self.view.zoom == z, text).clicked() {
-                        self.set_zoom(z);
-                    }
-                }
-                ui.separator();
-                ui.weak("Ctrl+wheel over the picture zooms at the pointer;\ndrag to pan.");
-            })
-            .response
-            .on_hover_text("Preview zoom");
-            self.action_button(ui, Action::ViewZoomOut, icon::ZOOM_OUT);
-        });
+        self.view_zoom_controls(ui, loaded);
         ui.separator();
         ui.add_enabled_ui(loaded, |ui| {
             let mut subs = self.settings.show_subs_preview;
@@ -632,6 +628,50 @@ impl App {
                 &format!("{} {}", icon::MARK_IN, icon::PLAY),
             );
         });
+    }
+
+    /// Viewer zoom: right-to-left layout, so these read  −  [Fit]  +
+    fn view_zoom_controls(&mut self, ui: &mut egui::Ui, enabled: bool) {
+        ui.add_enabled_ui(enabled, |ui| {
+            self.action_button(ui, Action::ViewZoomIn, icon::ZOOM_IN);
+            let label = self.zoom_label();
+            ui.menu_button(label, |ui| {
+                for (z, text) in [
+                    (ViewZoom::Fit, "Fit"),
+                    (ViewZoom::Scale(0.5), "50%"),
+                    (ViewZoom::Scale(1.0), "100% (pixel-exact)"),
+                    (ViewZoom::Scale(2.0), "200%"),
+                    (ViewZoom::Fill, "Fill (crop)"),
+                ] {
+                    if ui.radio(self.view.zoom == z, text).clicked() {
+                        self.set_zoom(z);
+                    }
+                }
+                ui.separator();
+                ui.weak("Ctrl+wheel over the picture zooms at the pointer;\ndrag to pan.");
+            })
+            .response
+            .on_hover_text("Preview zoom");
+            self.action_button(ui, Action::ViewZoomOut, icon::ZOOM_OUT);
+        });
+    }
+
+    /// Image mode's left side of the transport bar: what's open instead of a timecode.
+    fn image_info(&mut self, ui: &mut egui::Ui) {
+        let p = &self.player;
+        let size = p
+            .video_width
+            .zip(p.video_height)
+            .map_or(String::new(), |(w, h)| format!("{w} × {h}"));
+        // mpv's codec text is "png (PNG (Portable Network Graphics) image)"-like: keep the name.
+        let format = p
+            .video_codec
+            .as_deref()
+            .and_then(|c| c.split([' ', '(']).next())
+            .unwrap_or("")
+            .to_uppercase();
+        ui.label(RichText::new(size).monospace().color(self.palette.fg));
+        ui.label(RichText::new(format).small().color(self.palette.fg_dim));
     }
 
     /// Big timecode; click it to type a position (`1:23.5`, `00:01:23:12`, `#2000`).

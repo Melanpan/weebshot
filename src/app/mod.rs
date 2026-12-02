@@ -49,6 +49,10 @@ pub const VIDEO_EXTENSIONS: &[&str] = &[
     "mkv", "mp4", "webm", "avi", "mov", "m2ts", "ts", "wmv", "flv", "m4v",
 ];
 
+/// Still images weebshot opens like a video: one picture, no timeline. Animated GIF/APNG/WebP
+/// open as videos (mpv decides once the file is loaded; see `Player::image`).
+pub const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "avif", "bmp", "tif", "tiff"];
+
 pub const SUBTITLE_EXTENSIONS: &[&str] = &["ass", "ssa", "srt", "vtt", "sub"];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -389,7 +393,12 @@ impl App {
         let mut dialog = self
             .file_dialog
             .clone()
-            .add_filter("Video", VIDEO_EXTENSIONS);
+            .add_filter(
+                "Videos and images",
+                &[VIDEO_EXTENSIONS, IMAGE_EXTENSIONS].concat(),
+            )
+            .add_filter("Video", VIDEO_EXTENSIONS)
+            .add_filter("Image", IMAGE_EXTENSIONS);
         if let Some(dir) = self.player.file.as_ref().and_then(|f| f.parent()) {
             dialog = dialog.set_directory(dir);
         }
@@ -432,10 +441,31 @@ impl App {
     }
 
     fn out_dir(&self) -> Option<PathBuf> {
-        self.settings
-            .out_dir
-            .clone()
-            .or_else(|| self.player.file.as_ref()?.parent().map(Path::to_path_buf))
+        let file = self.player.file.as_ref()?;
+        self.settings.out_dir.clone().or_else(|| {
+            // A pasted image lives in a temp folder; its results belong somewhere the user
+            // will find them.
+            if file.starts_with(clipboard::pasted_dir()) {
+                Some(crate::util::pictures_dir())
+            } else {
+                file.parent().map(Path::to_path_buf)
+            }
+        })
+    }
+
+    /// A still image is open instead of a video: no timeline, no playback.
+    fn is_image(&self) -> bool {
+        self.player.file.is_some() && self.player.image
+    }
+
+    /// File name (without extension) for a still of the current frame. An image has no
+    /// position to put in the name, so it's just the image's own name.
+    fn still_base(&self) -> String {
+        if self.is_image() {
+            self.stem()
+        } else {
+            expand_template(&self.settings.shot_template, &self.template_vars(&[]))
+        }
     }
 
     fn stem(&self) -> String {
@@ -649,7 +679,7 @@ impl App {
             return self.error("Open a video first");
         };
         let format = self.settings.shot_format;
-        let base = expand_template(&self.settings.shot_template, &self.template_vars(&[]));
+        let base = self.still_base();
         let variants: &[(bool, &str)] = match self.effective_sub_mode(subs) {
             SubMode::Off => &[(false, "")],
             SubMode::Burned => &[(true, "")],
@@ -1271,6 +1301,15 @@ impl App {
 
     fn run_action(&mut self, ctx: &egui::Context, action: Action) {
         use Action::*;
+        if self.is_image() && action.needs_video() {
+            if matches!(
+                action,
+                AutoStitch | StitchSelection | ExportClip | CopyClip | ExportSubtitles
+            ) {
+                self.error(format!("{} needs a video", action.label()));
+            }
+            return;
+        }
         // Any other transport action takes over from the shuttle / play-a-line.
         if matches!(
             action,
@@ -1407,7 +1446,10 @@ impl App {
         if let Some(w) = &mut self.waveform {
             w.poll();
         }
-        if !self.settings.show_audio_lane || self.tool_status.ffmpeg.is_err() || self.cues_loading()
+        if !self.settings.show_audio_lane
+            || self.tool_status.ffmpeg.is_err()
+            || self.cues_loading()
+            || self.is_image()
         {
             return;
         }
@@ -1444,6 +1486,7 @@ impl App {
         };
         if self.tool_status.ffmpeg.is_err()
             || self.cues_loading()
+            || self.is_image()
             || self.thumbs.as_ref().is_some_and(|t| t.matches(file))
         {
             return;
@@ -1487,6 +1530,7 @@ impl App {
         if ctx.egui_wants_keyboard_input() {
             return;
         }
+        self.handle_paste(ctx);
         let actions = self.settings.keymap.triggered(ctx);
         if !actions.is_empty() {
             // A focused button would also react to Space/Enter and undo the shortcut.
@@ -1532,46 +1576,48 @@ impl App {
             } else if let Some(f) = &self.player.file {
                 ui.weak(f.display().to_string());
             } else {
-                ui.weak("No video loaded");
+                ui.weak("Nothing open");
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 // Timeline zoom, like an editor's bottom-right zoom slider.
                 let duration = self.player.duration;
-                ui.add_enabled_ui(duration > 0.0, |ui| {
-                    if ui
-                        .small_button(icon::ZOOM_IN)
-                        .on_hover_text("Zoom timeline in")
-                        .clicked()
-                    {
-                        self.pending.push(Action::ZoomIn);
-                    }
-                    let mut level = self.timeline.zoom_level(duration);
-                    let slider = egui::Slider::new(&mut level, 0.0..=1.0).show_value(false);
-                    if ui
-                        .add_sized([110.0, 16.0], slider)
-                        .on_hover_text("Timeline zoom (Ctrl+wheel over the timeline)")
-                        .changed()
-                    {
-                        let anchor = self.player.time;
-                        self.timeline.set_zoom_level(level, anchor, duration);
-                    }
-                    if ui
-                        .small_button(icon::ZOOM_OUT)
-                        .on_hover_text("Zoom timeline out")
-                        .clicked()
-                    {
-                        self.pending.push(Action::ZoomOut);
-                    }
-                    if ui
-                        .small_button(icon::FIT)
-                        .on_hover_text("Fit whole file")
-                        .clicked()
-                    {
-                        self.pending.push(Action::ZoomFit);
-                    }
-                });
-                ui.separator();
+                if !self.is_image() {
+                    ui.add_enabled_ui(duration > 0.0, |ui| {
+                        if ui
+                            .small_button(icon::ZOOM_IN)
+                            .on_hover_text("Zoom timeline in")
+                            .clicked()
+                        {
+                            self.pending.push(Action::ZoomIn);
+                        }
+                        let mut level = self.timeline.zoom_level(duration);
+                        let slider = egui::Slider::new(&mut level, 0.0..=1.0).show_value(false);
+                        if ui
+                            .add_sized([110.0, 16.0], slider)
+                            .on_hover_text("Timeline zoom (Ctrl+wheel over the timeline)")
+                            .changed()
+                        {
+                            let anchor = self.player.time;
+                            self.timeline.set_zoom_level(level, anchor, duration);
+                        }
+                        if ui
+                            .small_button(icon::ZOOM_OUT)
+                            .on_hover_text("Zoom timeline out")
+                            .clicked()
+                        {
+                            self.pending.push(Action::ZoomOut);
+                        }
+                        if ui
+                            .small_button(icon::FIT)
+                            .on_hover_text("Fit whole file")
+                            .clicked()
+                        {
+                            self.pending.push(Action::ZoomFit);
+                        }
+                    });
+                    ui.separator();
+                }
                 let errors = log::unseen_errors();
                 if errors > 0
                     && ui
@@ -1695,7 +1741,10 @@ impl eframe::App for App {
         // drained here rather than depending on a visible repaint.
         self.poll_tools(ctx);
         self.player.poll();
-        if let Some(path) = self.player.take_loaded_file() {
+        // A pasted picture's temp file isn't worth remembering.
+        if let Some(path) = self.player.take_loaded_file()
+            && !path.starts_with(clipboard::pasted_dir())
+        {
             self.settings.push_recent(path);
         }
         if let Some(error) = self.player.take_load_error() {
@@ -1731,21 +1780,24 @@ impl eframe::App for App {
         egui::Panel::bottom("status")
             .frame(panel_frame)
             .show(ui, |ui| self.status_bar(ui));
-        let fitted = timeline::fitted_height(
-            self.settings.show_audio_lane,
-            self.settings.show_sub_lane,
-            self.timeline.sub_rows(),
-        );
-        egui::Panel::bottom("timeline")
-            .resizable(true)
-            .default_size(fitted)
-            .min_size(fitted.min(140.0))
-            .frame(
-                egui::Frame::new()
-                    .fill(self.palette.bg1)
-                    .inner_margin(egui::Margin::symmetric(6, 4)),
-            )
-            .show(ui, |ui| self.timeline_panel(ui));
+        // A still image has no timeline.
+        if !self.is_image() {
+            let fitted = timeline::fitted_height(
+                self.settings.show_audio_lane,
+                self.settings.show_sub_lane,
+                self.timeline.sub_rows(),
+            );
+            egui::Panel::bottom("timeline")
+                .resizable(true)
+                .default_size(fitted)
+                .min_size(fitted.min(140.0))
+                .frame(
+                    egui::Frame::new()
+                        .fill(self.palette.bg1)
+                        .inner_margin(egui::Margin::symmetric(6, 4)),
+                )
+                .show(ui, |ui| self.timeline_panel(ui));
+        }
         if self.settings.show_inspector {
             let max_width = (ui.available_width() - 360.0).max(280.0);
             egui::Panel::right("side")

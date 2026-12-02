@@ -116,8 +116,8 @@ impl Action {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Open => "Open video",
-            Self::Close => "Close video",
+            Self::Open => "Open video or image",
+            Self::Close => "Close",
             Self::LoadSubtitle => "Load subtitle file…",
             Self::Quit => "Quit",
             Self::Options => "Options",
@@ -186,6 +186,46 @@ impl Action {
             | AiPreview | AiPsd => "Export",
             ZoomIn | ZoomOut | ZoomFit => "Timeline",
         }
+    }
+
+    /// Actions that only make sense on a video: they do nothing while an image is open.
+    pub fn needs_video(self) -> bool {
+        use Action::*;
+        matches!(
+            self,
+            LoadSubtitle
+                | PlayPause
+                | FrameBack
+                | FrameForward
+                | SeekBackSmall
+                | SeekForwardSmall
+                | SeekBackBig
+                | SeekForwardBig
+                | PrevSubtitle
+                | NextSubtitle
+                | ShuttleBack
+                | ShuttleStop
+                | ShuttleForward
+                | ToggleSubtitles
+                | SetIn
+                | SetOut
+                | MarkSubtitleLine
+                | DeleteSubtitleLine
+                | ClearInOut
+                | GoToIn
+                | GoToOut
+                | PlayFromIn
+                | PlayToOut
+                | ToggleLoop
+                | AutoStitch
+                | StitchSelection
+                | ExportClip
+                | CopyClip
+                | ExportSubtitles
+                | ZoomIn
+                | ZoomOut
+                | ZoomFit
+        )
     }
 
     /// Actions that should fire repeatedly while the key is held.

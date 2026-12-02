@@ -116,22 +116,32 @@ impl App {
     }
 
     fn capture_tab(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.ui.capture_mode,
-                CaptureMode::Screenshot,
-                "Screenshot",
-            );
-            ui.selectable_value(&mut self.ui.capture_mode, CaptureMode::Clip, "Clip");
-        });
-        ui.separator();
+        let image = self.is_image();
+        if image {
+            // An image is a single still: only "save it as" (format, crop, Anime4K) applies.
+            self.ui.capture_mode = CaptureMode::Screenshot;
+        } else {
+            ui.horizontal(|ui| {
+                ui.selectable_value(
+                    &mut self.ui.capture_mode,
+                    CaptureMode::Screenshot,
+                    "Screenshot",
+                );
+                ui.selectable_value(&mut self.ui.capture_mode, CaptureMode::Clip, "Clip");
+            });
+            ui.separator();
+        }
         let (action, copy, label, ready) = match self.ui.capture_mode {
             CaptureMode::Screenshot => {
                 self.screenshot_ui(ui);
                 (
                     Action::Screenshot,
                     Action::CopyScreenshot,
-                    "Take Screenshot",
+                    if image {
+                        "Save Image"
+                    } else {
+                        "Take Screenshot"
+                    },
                     self.player.file.is_some(),
                 )
             }
@@ -186,6 +196,11 @@ impl App {
     }
 
     fn stitch_tab(&mut self, ui: &mut egui::Ui) {
+        if self.is_image() {
+            ui.add_space(8.0);
+            ui.weak("Stitching joins the frames of a camera pan into one picture, so it needs a video. An image is already one picture.");
+            return;
+        }
         let marked = self.in_point.is_some() && self.out_point.is_some();
         self.selection_info(
             ui,
@@ -347,6 +362,7 @@ impl App {
         } else {
             "—".into()
         };
+        let image = p.image;
         egui::Grid::new("source_info")
             .num_columns(2)
             .min_col_width(74.0)
@@ -356,7 +372,7 @@ impl App {
                     ("Filename", name.into_owned(), false),
                     ("Resolution", resolution, true),
                     (
-                        "Video codec",
+                        if image { "Format" } else { "Video codec" },
                         p.video_codec.as_deref().unwrap_or("—").to_owned(),
                         false,
                     ),
@@ -364,6 +380,8 @@ impl App {
                     ("Duration", fmt_time(p.duration), true),
                 ]
                 .into_iter()
+                // A still has no frame rate or duration.
+                .take(if image { 3 } else { 5 })
                 .chain(
                     (!p.chapters.is_empty())
                         .then(|| ("Chapters", p.chapters.len().to_string(), true)),
@@ -376,9 +394,11 @@ impl App {
                     ui.end_row();
                 }
             });
-        ui.separator();
-        heading(ui, "Tracks");
-        self.tracks_ui(ui);
+        if !image {
+            ui.separator();
+            heading(ui, "Tracks");
+            self.tracks_ui(ui);
+        }
     }
 
     fn tracks_ui(&mut self, ui: &mut egui::Ui) {
@@ -484,7 +504,8 @@ impl App {
     }
 
     fn screenshot_ui(&mut self, ui: &mut egui::Ui) {
-        heading(ui, "Screenshot");
+        let image = self.is_image();
+        heading(ui, if image { "Save as" } else { "Screenshot" });
         ui.weak("Image format");
         let has_subs = self.player.sid.is_some();
         ui.horizontal(|ui| {
@@ -492,8 +513,10 @@ impl App {
                 ui.selectable_value(&mut self.settings.shot_format, f, f.label());
             }
         });
-        ui.weak("Subtitles");
-        Self::sub_mode_ui(ui, &mut self.settings.shot_subs, has_subs);
+        if !image {
+            ui.weak("Subtitles");
+            Self::sub_mode_ui(ui, &mut self.settings.shot_subs, has_subs);
+        }
         let crop = self.view_crop();
         Self::crop_ui(
             ui,
@@ -874,8 +897,15 @@ impl App {
         heading(ui, "Output destination");
         let dir = self.out_dir();
         let path = dir.as_ref().map(|d| d.display().to_string());
-        let label = if self.settings.out_dir.is_some() {
+        let pasted = self
+            .player
+            .file
+            .as_ref()
+            .is_some_and(|f| f.starts_with(super::clipboard::pasted_dir()));
+        let label = if self.settings.out_dir.is_some() || pasted {
             path.as_deref().unwrap_or_default()
+        } else if self.is_image() {
+            "Image folder"
         } else {
             "Video folder"
         };
@@ -886,7 +916,7 @@ impl App {
                         self.settings.out_dir.is_some(),
                         egui::Button::new(icon::RETRY),
                     )
-                    .on_hover_text("Reset to the source video's folder")
+                    .on_hover_text("Reset to the source file's folder")
                     .clicked()
                 {
                     self.settings.out_dir = None;

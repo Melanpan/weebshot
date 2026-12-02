@@ -65,6 +65,8 @@ fn output_path(path: &str, base: Option<&str>) -> Result<(PathBuf, PathBuf)> {
     }
     Ok((output, base))
 }
+pub const IMAGE_HAS_NO_TIMELINE: &str = "The open media is a still image: it has no timeline, so seeking, ranges, clips and stitching don't apply. Use screenshot_extract to convert or crop it, or ai_run with source \"frame\"";
+
 pub fn position(time: f64, duration: f64) -> Result<f64> {
     ensure!(
         time.is_finite() && time >= 0.0 && time <= duration && duration > 0.0,
@@ -132,6 +134,25 @@ pub struct Media {
     pub audio: Option<i64>,
     pub subtitle: Option<i64>,
     pub external_subtitle: Option<PathBuf>,
+    /// A single still picture: no timeline, so no ranges, clips or stitching.
+    pub image: bool,
+}
+/// Whether ffprobe's view of a file is one still picture. Image readers are `image2` or
+/// `<codec>_pipe`; AVIF/HEIF come through the MP4 demuxer as a single frame with no duration.
+/// Animated GIF, APNG and WebP have their own demuxers and count as video.
+pub fn is_still_image(info: &Value) -> bool {
+    let streams = info["streams"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut video = streams.iter().filter(|s| s["codec_type"] == "video");
+    let (Some(video), None) = (video.next(), video.next()) else {
+        return false;
+    };
+    if streams.iter().any(|s| s["codec_type"] == "audio") {
+        return false;
+    }
+    let format = info["format"]["format_name"].as_str().unwrap_or("");
+    format == "image2"
+        || format.ends_with("_pipe")
+        || (video["nb_frames"] == "1" && info["format"]["duration"].is_null())
 }
 impl Media {
     pub(super) fn probe(path: PathBuf) -> Result<Self> {
@@ -145,7 +166,7 @@ impl Media {
             "-protocol_whitelist",
             "file",
             "-show_entries",
-            "format=duration,format_name,size:stream=index,codec_type,codec_name,width,height,sample_aspect_ratio,avg_frame_rate,duration,channels:stream_tags=language,title,rotate:stream_side_data=rotation",
+            "format=duration,format_name,size:stream=index,codec_type,codec_name,width,height,sample_aspect_ratio,avg_frame_rate,duration,nb_frames,channels:stream_tags=language,title,rotate:stream_side_data=rotation",
             "-of",
             "json",
         ])
@@ -206,15 +227,21 @@ impl Media {
             .iter()
             .find(|s| s["codec_type"] == "video")
             .context("Media contains no video stream")?;
-        let duration = info["format"]["duration"]
-            .as_str()
-            .or_else(|| video["duration"].as_str())
-            .and_then(|s| s.parse::<f64>().ok())
-            .context("Media has no finite duration")?;
-        ensure!(
-            duration.is_finite() && duration > 0.0,
-            "Media has invalid duration"
-        );
+        let image = is_still_image(&info);
+        let duration = if image {
+            0.0
+        } else {
+            let duration = info["format"]["duration"]
+                .as_str()
+                .or_else(|| video["duration"].as_str())
+                .and_then(|s| s.parse::<f64>().ok())
+                .context("Media has no finite duration")?;
+            ensure!(
+                duration.is_finite() && duration > 0.0,
+                "Media has invalid duration"
+            );
+            duration
+        };
         let fps = video["avg_frame_rate"]
             .as_str()
             .and_then(|s| s.split_once('/'))
@@ -225,7 +252,7 @@ impl Media {
         let height = video["height"].as_u64().context("Missing video height")? as u32;
         ensure!(
             u64::from(width) * u64::from(height) <= 64_000_000,
-            "Video exceeds automation pixel budget"
+            "Media exceeds automation pixel budget"
         );
         let first = |kind| {
             streams
@@ -243,6 +270,7 @@ impl Media {
             audio,
             subtitle: None,
             external_subtitle: None,
+            image,
             info,
         })
     }
@@ -387,10 +415,16 @@ impl Engine {
         Ok(())
     }
     pub fn state(&self) -> Value {
-        json!({"output_base_directory":std::env::current_dir().ok(),"media":self.media.as_ref().map(|m|&m.path),"position_seconds":self.time,"duration_seconds":self.media.as_ref().map(|m|m.duration),"fps":self.media.as_ref().map(|m|m.fps),"in_seconds":self.in_point,"out_seconds":self.out_point,"paused":true})
+        json!({"output_base_directory":std::env::current_dir().ok(),"media":self.media.as_ref().map(|m|&m.path),"kind":self.media.as_ref().map(|m|if m.image{"image"}else{"video"}),"position_seconds":self.time,"duration_seconds":self.media.as_ref().map(|m|m.duration),"fps":self.media.as_ref().map(|m|m.fps),"in_seconds":self.in_point,"out_seconds":self.out_point,"paused":true})
     }
     fn active(&self) -> Result<&Media> {
         self.media.as_ref().context("Open media first")
+    }
+    /// The open media, which must be a video: an image has no timeline.
+    fn active_video(&self) -> Result<&Media> {
+        let m = self.active()?;
+        ensure!(!m.image, "{IMAGE_HAS_NO_TIMELINE}");
+        Ok(m)
     }
     fn protect(&self, args: &Value) -> Result<()> {
         ensure!(
@@ -401,7 +435,7 @@ impl Engine {
         Ok(())
     }
     pub fn seek_time(&self, args: &Value) -> Result<f64> {
-        let m = self.active()?;
+        let m = self.active_video()?;
         ensure!(
             !(args.get("seconds").is_some() && args.get("frame").is_some()),
             "Specify seconds or frame, not both"
@@ -738,12 +772,13 @@ impl Engine {
             }
             "timeline_get_state" => Ok(self.state()),
             "timeline_seek" => {
+                self.active_video()?;
                 self.time = self.seek_time(a)?;
                 Ok(self.state())
             }
             "timeline_set_in" | "timeline_set_out" | "timeline_set_range" => {
                 self.protect(a)?;
-                let m = self.active()?;
+                let m = self.active_video()?;
                 let start = if request.name == "timeline_set_in" {
                     Some(a["seconds"].as_f64().unwrap_or(self.time))
                 } else {
@@ -771,7 +806,7 @@ impl Engine {
                 Ok(self.state())
             }
             "playback_control" => {
-                let m = self.active()?;
+                let m = self.active_video()?;
                 match a["action"].as_str().unwrap() {
                     "play" => bail!(
                         "Playback requires an attached GUI; use timeline_seek for headless extraction"
@@ -909,7 +944,7 @@ impl Engine {
         Ok(self.submission_result(&ids, warning.into_iter().collect()))
     }
     fn export(&mut self, a: &Value) -> Result<Value> {
-        let m = self.active()?;
+        let m = self.active_video()?;
         let s = if let Some(patch) = a.get("settings") {
             update_settings(&self.settings, patch)?
         } else {
@@ -1008,7 +1043,7 @@ impl Engine {
         Ok(self.submission_result(&ids, Vec::new()))
     }
     fn stitch(&mut self, a: &Value) -> Result<Value> {
-        let m = self.active()?;
+        let m = self.active_video()?;
         let output = a["output"].as_str().unwrap();
         let frames = a["frames"].as_bool().unwrap_or(false);
         ensure!(
@@ -1138,7 +1173,7 @@ impl Engine {
                 }
             }
             "range" => {
-                let m = self.active()?;
+                let m = self.active_video()?;
                 let (start, end) = range(
                     a["in_seconds"].as_f64().or(self.in_point).unwrap_or(0.0),
                     a["out_seconds"]
@@ -1233,5 +1268,48 @@ impl Drop for Engine {
             runner.shutdown();
         }
         // Staging is discarded on shutdown. Published results remain intact.
+    }
+}
+
+#[cfg(test)]
+mod still_image_tests {
+    use super::is_still_image;
+    use serde_json::json;
+
+    fn probe(format: &str, duration: Option<&str>, video: serde_json::Value) -> serde_json::Value {
+        json!({"format":{"format_name":format,"duration":duration},"streams":[video]})
+    }
+
+    #[test]
+    fn stills_are_told_apart_from_animations_and_videos() {
+        let png = json!({"codec_type":"video","codec_name":"png"});
+        assert!(is_still_image(&probe("png_pipe", None, png.clone())));
+        assert!(is_still_image(&probe(
+            "image2",
+            Some("0.040000"),
+            json!({"codec_type":"video"})
+        )));
+        let avif = json!({"codec_type":"video","codec_name":"av1","nb_frames":"1"});
+        assert!(is_still_image(&probe(
+            "mov,mp4,m4a,3gp,3g2,mj2",
+            None,
+            avif
+        )));
+        // Animated formats and real videos.
+        for format in ["gif", "apng", "webp_anim"] {
+            assert!(
+                !is_still_image(&probe(format, None, png.clone())),
+                "{format}"
+            );
+        }
+        let h264 = json!({"codec_type":"video","codec_name":"h264","nb_frames":"240"});
+        assert!(!is_still_image(&probe(
+            "mov,mp4,m4a,3gp,3g2,mj2",
+            Some("10.0"),
+            h264
+        )));
+        // Cover art beside music is a song, not a picture.
+        let song = json!({"format":{"format_name":"mp3"},"streams":[{"codec_type":"audio"},{"codec_type":"video","codec_name":"mjpeg"}]});
+        assert!(!is_still_image(&song));
     }
 }

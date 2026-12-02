@@ -58,7 +58,7 @@ fn specs() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ),
         (
             "media_open",
-            "Open a local video. Requires replace_selection=true before discarding existing markers.",
+            "Open a local video or still image (PNG, JPEG, WebP, AVIF, BMP, TIFF). The state's kind says which; an image has no timeline, so only screenshot_extract (convert/crop/upscale) and ai_run source=frame apply. Requires replace_selection=true before discarding existing markers.",
             json!({"path":string,"replace_selection":boolean}),
             vec!["path"],
         ),
@@ -88,7 +88,7 @@ fn specs() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ),
         (
             "timeline_get_state",
-            "Read active timeline, frame rate, playback state and markers.",
+            "Read active media (kind: video or image), timeline, frame rate, playback state and markers.",
             json!({}),
             vec![],
         ),
@@ -190,7 +190,7 @@ fn specs() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ),
         (
             "gui_open_media",
-            "Open local media in an attached GUI.",
+            "Open a local video or still image in an attached GUI.",
             json!({"path":string,"replace_selection":boolean}),
             vec!["path"],
         ),
