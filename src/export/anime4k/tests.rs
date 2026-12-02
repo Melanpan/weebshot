@@ -118,7 +118,8 @@ fn animation_webp(path: &Path) -> (u32, u32, u16, Vec<u32>) {
 fn anime4k_clip_formats() {
     let scratch = Scratch::new(&std::env::temp_dir(), 600).unwrap();
     let input = fixture(&scratch.path);
-    for format in ClipFormat::ALL {
+    // PNG frames refuse Anime4K (the sidebar hides it for them).
+    for format in ClipFormat::ALL.into_iter().filter(|f| !f.is_frames()) {
         for burn in [false, true] {
             let name = format!("clip-{burn}.{}", format.ext());
             let mut clip = job(&input, format, burn, &name);
