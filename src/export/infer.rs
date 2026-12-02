@@ -777,7 +777,11 @@ mod tests {
             encode_step(frames, 23.976, &clip, format, alpha, out).map(|s| s.args.join(" "))
         };
         let webm = args(RangeOutput::Webm, true).unwrap();
-        assert!(webm.contains("-framerate 23.976000 -start_number 0 -i /s/results/%06d.png"));
+        let pattern = frames.join("%06d.png");
+        assert!(webm.contains(&format!(
+            "-framerate 23.976000 -start_number 0 -i {}",
+            pattern.display()
+        )));
         assert!(webm.contains("-ss 83.500000 -t 10.000000"));
         assert!(webm.contains("-map 0:v -map 1:2"));
         assert!(webm.contains("-c:v libvpx-vp9") && webm.contains("-pix_fmt yuva420p"));
