@@ -45,6 +45,8 @@ pub enum Action {
     CopyScreenshot,
     CopyClip,
     CopyStitch,
+    AiRun,
+    AiCopy,
     ExportSubtitles,
     ToggleDock,
     Fullscreen,
@@ -57,7 +59,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 48] = [
         Self::Open,
         Self::Close,
         Self::LoadSubtitle,
@@ -95,6 +97,8 @@ impl Action {
         Self::CopyScreenshot,
         Self::CopyClip,
         Self::CopyStitch,
+        Self::AiRun,
+        Self::AiCopy,
         Self::ExportSubtitles,
         Self::ToggleDock,
         Self::Fullscreen,
@@ -145,6 +149,8 @@ impl Action {
             Self::CopyScreenshot => "Copy screenshot to clipboard",
             Self::CopyClip => "Export clip and copy to clipboard",
             Self::CopyStitch => "Copy stitch result to clipboard",
+            Self::AiRun => "Run AI model (AI tab)",
+            Self::AiCopy => "Run AI model and copy the result",
             Self::ExportSubtitles => "Save subtitles as…",
             Self::ToggleDock => "Switch Capture / Queue",
             Self::Fullscreen => "Fullscreen",
@@ -170,7 +176,7 @@ impl Action {
             SetIn | SetOut | MarkSubtitleLine | DeleteSubtitleLine | ClearInOut | GoToIn
             | GoToOut | PlayFromIn | PlayToOut | ToggleLoop => "Marking",
             AutoStitch | StitchSelection | Screenshot | ScreenshotClean | ExportClip
-            | CopyScreenshot | CopyClip | CopyStitch | ExportSubtitles => "Export",
+            | CopyScreenshot | CopyClip | CopyStitch | ExportSubtitles | AiRun | AiCopy => "Export",
             ZoomIn | ZoomOut | ZoomFit => "Timeline",
         }
     }
@@ -321,6 +327,8 @@ pub fn default_binding(action: Action) -> Option<Binding> {
         },
         CopyClip => Binding::shift(Key::E),
         CopyStitch => Binding::alt(Key::C),
+        AiRun => Binding::key(Key::B),
+        AiCopy => Binding::shift(Key::B),
         ExportSubtitles => Binding::alt(Key::S),
         ToggleDock => Binding::ctrl(Key::J),
         Fullscreen => Binding::key(Key::F11),

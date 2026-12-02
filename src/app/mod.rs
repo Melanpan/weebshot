@@ -1,5 +1,6 @@
 //! The main window: state, actions and top-level layout.
 
+mod ai;
 mod automation;
 mod clipboard;
 mod dock;
@@ -84,6 +85,8 @@ pub struct JobView {
     elapsed: Option<Duration>,
     /// Output file size, read once when the job finished.
     size: Option<u64>,
+    /// What the Queue says when a job without an output file finishes.
+    done: &'static str,
 }
 
 #[derive(Default)]
@@ -132,6 +135,7 @@ pub struct ToolStatus {
 
 pub struct App {
     automation: automation::State,
+    ai: ai::State,
     player: Player,
     /// Parent handles stay valid for the lifetime of the main window / App.
     file_dialog: rfd::FileDialog,
@@ -275,6 +279,7 @@ impl App {
 
         let mut app = Self {
             automation: Default::default(),
+            ai: Default::default(),
             file_dialog: rfd::FileDialog::new().set_parent(cc),
             palette: settings.theme.palette(),
             player,
@@ -679,7 +684,20 @@ impl App {
     }
 
     fn queue_upscaled_frame(&mut self, burn: bool, output: Option<PathBuf>) -> Result<(), String> {
-        use export::anime4k::{Frame, Job};
+        let (input, frame) = self.capture_frame(burn)?;
+        self.submit(ExportJob::Image(export::anime4k::Job {
+            input,
+            frame,
+            output,
+            options: self.settings.shot_anime4k,
+        }));
+        Ok(())
+    }
+
+    /// The frame on screen (only its visible part when cropping is on) for a background job,
+    /// and the video it came from.
+    fn capture_frame(&mut self, burn: bool) -> Result<(PathBuf, export::anime4k::Frame), String> {
+        use export::anime4k::Frame;
 
         let input = self.player.file.clone().ok_or("Open a video first")?;
         let frame = if self.settings.shot_crop
@@ -709,13 +727,7 @@ impl App {
                     .into(),
             )
         };
-        self.submit(ExportJob::Image(Job {
-            input,
-            frame,
-            output,
-            options: self.settings.shot_anime4k,
-        }));
-        Ok(())
+        Ok((input, frame))
     }
 
     /// Screenshot of just the zoomed-in part of the frame, rendered by ffmpeg (mpv's own
@@ -967,10 +979,13 @@ impl App {
         self.next_job_id += 1;
         let cancel = Arc::new(AtomicBool::new(false));
         let output = job.output().map(Path::to_path_buf);
-        let name = output.as_deref().and_then(Path::file_name).map_or_else(
-            || "Copy Frame".into(),
-            |name| name.to_string_lossy().into_owned(),
-        );
+        let name = match &job {
+            ExportJob::InstallModel(install) => format!("Install {}", install.spec.name),
+            _ => output.as_deref().and_then(Path::file_name).map_or_else(
+                || "Copy Frame".into(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+        };
         let details = match &job {
             ExportJob::Clip(clip) => Some(format!(
                 "{} · {} → {}",
@@ -979,11 +994,22 @@ impl App {
                 fmt_time(clip.end),
             )),
             ExportJob::Image(_) => None,
+            ExportJob::Infer(infer) => Some(infer.label()),
+            ExportJob::InstallModel(install) => Some(format!(
+                "{} · {}",
+                install.spec.task.label(),
+                crate::util::human_size(install.spec.download_size())
+            )),
             ExportJob::StitchFrames(frames) => frames
                 .range()
                 .map(|(a, b)| format!("Stitch frames · {} → {}", fmt_time(a), fmt_time(b))),
         };
         log::info("export", format!("queued {name}"));
+        let done = if matches!(job, ExportJob::InstallModel(_)) {
+            "Installed"
+        } else {
+            "Copied"
+        };
         self.runner.submit(id, job.clone(), cancel.clone());
         self.jobs.push(JobView {
             id,
@@ -997,6 +1023,7 @@ impl App {
             started: None,
             elapsed: None,
             size: None,
+            done,
         });
         id
     }
@@ -1340,6 +1367,8 @@ impl App {
             Action::CopyClip => self.export_clip(true),
             Action::CopyScreenshot => self.copy_screenshot(ctx),
             Action::CopyStitch => self.copy_stitch(ctx),
+            Action::AiRun => self.run_ai(false),
+            Action::AiCopy => self.run_ai(true),
             Action::ExportSubtitles => self.export_subtitles(),
             Action::ToggleDock => {
                 self.settings.show_inspector = true;

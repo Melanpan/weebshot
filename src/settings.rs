@@ -41,6 +41,7 @@ pub enum SideTab {
     Capture,
     Stitch,
     Media,
+    Ai,
     Queue,
     Logs,
 }
@@ -138,6 +139,11 @@ pub struct Settings {
     pub hw_available: Vec<crate::export::HwEncoder>,
     pub gifsicle_path: Option<PathBuf>,
 
+    // AI models
+    pub ai: crate::export::infer::Options,
+    /// Where models are installed; `None` = the per-user data folder.
+    pub models_dir: Option<PathBuf>,
+
     // Appearance / layout
     pub theme: Theme,
     pub ui_scale: f32,
@@ -203,6 +209,8 @@ impl Default for Settings {
             ffmpeg_path: None,
             hw_available: Vec::new(),
             gifsicle_path: None,
+            ai: Default::default(),
+            models_dir: None,
             theme: Theme::Studio,
             ui_scale: 1.0,
             show_inspector: true,
@@ -282,6 +290,7 @@ mod tests {
             SideTab::Capture,
             SideTab::Stitch,
             SideTab::Media,
+            SideTab::Ai,
             SideTab::Queue,
             SideTab::Logs,
         ] {

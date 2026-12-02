@@ -69,7 +69,7 @@ pub fn is_newer(candidate: &str, current: &str) -> bool {
 
 /// `max_secs` bounds the whole transfer: a stalled connection must not leave the
 /// updater "busy" for the rest of the session.
-fn curl(max_secs: u32) -> Command {
+pub(crate) fn curl(max_secs: u32) -> Command {
     let mut cmd = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
     cmd.args(["-fsSL", "--retry", "2", "-A", "weebshot-updater"])
         .args([

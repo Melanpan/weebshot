@@ -45,7 +45,7 @@ pub(super) enum CaptureMode {
     Clip,
 }
 
-fn heading(ui: &mut egui::Ui, title: &str) {
+pub(super) fn heading(ui: &mut egui::Ui, title: &str) {
     ui.add_space(5.0);
     ui.label(RichText::new(title).strong());
 }
@@ -65,6 +65,7 @@ impl App {
                 (SideTab::Capture, icon::CAMERA, "Capture"),
                 (SideTab::Stitch, icon::LAYERS, "Stitch"),
                 (SideTab::Media, icon::FILM_SLATE, "Media"),
+                (SideTab::Ai, icon::SPARKLE, "AI"),
                 (SideTab::Queue, icon::QUEUE, "Queue"),
                 (SideTab::Logs, icon::TERMINAL, "Logs"),
             ] {
@@ -106,6 +107,7 @@ impl App {
                             SideTab::Capture => self.capture_tab(ui),
                             SideTab::Stitch => self.stitch_tab(ui),
                             SideTab::Media => self.media_tab(ui),
+                            SideTab::Ai => self.ai_tab(ui),
                             _ => unreachable!(),
                         }
                     });
@@ -426,7 +428,13 @@ impl App {
         .on_hover_text("Export what you see in the zoomed preview instead of the whole frame");
     }
 
-    fn primary_action(&mut self, ui: &mut egui::Ui, action: Action, label: &str, enabled: bool) {
+    pub(super) fn primary_action(
+        &mut self,
+        ui: &mut egui::Ui,
+        action: Action,
+        label: &str,
+        enabled: bool,
+    ) {
         let shortcut = self.settings.keymap.text(action);
         let text = if shortcut.is_empty() {
             label.to_string()
@@ -862,7 +870,7 @@ impl App {
         }
     }
 
-    fn output_ui(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn output_ui(&mut self, ui: &mut egui::Ui) {
         heading(ui, "Output destination");
         let dir = self.out_dir();
         let path = dir.as_ref().map(|d| d.display().to_string());

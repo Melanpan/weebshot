@@ -187,6 +187,7 @@ impl App {
                         started: None,
                         elapsed: None,
                         size: None,
+                        done: "Done",
                     });
                     view_id
                 });

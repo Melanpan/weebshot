@@ -720,6 +720,20 @@ impl App {
     }
 
     /// Output folder and file name stem for the current stitch.
+    /// The finished stitch as input for an AI model: the image, its source video, and where
+    /// a result should go. `None` while stitching or with unapplied frame changes.
+    pub(super) fn stitch_for_ai(
+        &self,
+    ) -> Option<(Arc<crate::stitch::Artifact>, PathBuf, PathBuf, String)> {
+        let output = self.stitch.output.as_ref()?;
+        if self.stitch.id.is_some() || self.stitch.frame_included != output.included {
+            return None;
+        }
+        let (dir, base) = self.stitch_destination()?;
+        let video = self.stitch.request.as_ref()?.input.clone();
+        Some((output.artifact.clone(), video, dir, base))
+    }
+
     fn stitch_destination(&self) -> Option<(PathBuf, String)> {
         let output = self.stitch.output.as_ref()?;
         let source = self.stitch.request.as_ref()?;

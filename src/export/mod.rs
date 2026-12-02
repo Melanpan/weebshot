@@ -3,6 +3,7 @@
 pub mod anime4k;
 pub mod ffmpeg;
 pub mod frames;
+pub mod infer;
 pub mod size;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -374,6 +375,8 @@ pub enum Tool {
     Ffmpeg,
     Gifsicle,
     Anime4k,
+    /// `weebshot-infer`, which runs the optional AI models.
+    Infer,
 }
 
 /// One external process run of a job.
@@ -508,6 +511,10 @@ pub enum ExportJob {
     Image(anime4k::Job),
     /// The source frames a stitch used, as PNGs in a new folder.
     StitchFrames(crate::stitch::frames::FramesJob),
+    /// Run an AI model through `weebshot-infer`.
+    Infer(infer::Job),
+    /// Download (or copy), verify and install an AI model.
+    InstallModel(crate::models::store::InstallJob),
 }
 
 impl ExportJob {
@@ -516,6 +523,8 @@ impl ExportJob {
             Self::Clip(job) => Some(&job.output),
             Self::Image(job) => job.output.as_deref(),
             Self::StitchFrames(job) => Some(&job.output),
+            Self::Infer(job) => job.output.as_deref(),
+            Self::InstallModel(_) => None,
         }
     }
 }
@@ -695,6 +704,10 @@ impl Runner {
                         ExportJob::StitchFrames(frames) => {
                             run_stitch_frames(&tools, sub.id, frames, &sub.cancel, report)
                                 .map(|()| None)
+                        }
+                        ExportJob::Infer(job) => job.run(&tools, sub.id, &sub.cancel, report),
+                        ExportJob::InstallModel(job) => {
+                            job.run(sub.id, &sub.cancel, report).map(|()| None)
                         }
                     }
                 };
@@ -906,6 +919,7 @@ fn run_steps(
         let program = match step.tool {
             Tool::Ffmpeg => tools.ffmpeg.clone(),
             Tool::Anime4k => find_tool("weebshot-anime4k"),
+            Tool::Infer => crate::models::helper(),
             Tool::Gifsicle => match &tools.gifsicle {
                 Some(p) => p.clone(),
                 None => {
@@ -944,6 +958,11 @@ fn run_steps(
                     "Could not start {}. Use a packaged build with the Anime4K helper installed",
                     program.display()
                 )
+            } else if step.tool == Tool::Infer {
+                format!(
+                    "Could not start {}. Use a packaged build with the AI helper installed",
+                    program.display()
+                )
             } else {
                 format!("Could not start {}", program.display())
             }
@@ -953,6 +972,7 @@ fn run_steps(
             Tool::Ffmpeg => "ffmpeg",
             Tool::Gifsicle => "gifsicle",
             Tool::Anime4k => "Anime4K",
+            Tool::Infer => "AI helper",
         };
         let stderr = child.stderr.take().unwrap();
         let stderr_reader = thread::spawn(move || {
@@ -1008,6 +1028,27 @@ fn run_steps(
                 };
                 log::info("Anime4K", stage);
                 report(done / total, step.reports_progress.then_some(0.0), stage);
+            }
+            if step.tool == Tool::Infer {
+                if let Some(message) = line.strip_prefix("log=") {
+                    log::info("AI", message.to_owned());
+                } else if let Some(backend) = line.strip_prefix("backend=") {
+                    stage = if backend == "webgpu" {
+                        "Running model (GPU)"
+                    } else {
+                        "Running model (CPU)"
+                    };
+                    log::info("AI", stage);
+                    report(done / total, Some(0.0), stage);
+                } else if let Some((a, b)) = line
+                    .strip_prefix("progress=")
+                    .and_then(|p| p.split_once('/'))
+                    && let (Ok(a), Ok(b)) = (a.parse::<f32>(), b.parse::<f32>())
+                {
+                    let f = (a / b.max(1.0)).clamp(0.0, 1.0);
+                    report((done + f * step.weight) / total, Some(f), stage);
+                }
+                continue;
             }
             if step.reports_progress
                 && let Some(us) = line.strip_prefix("out_time_us=")
@@ -1085,19 +1126,24 @@ pub fn find_tool(name: &str) -> PathBuf {
         name.to_string()
     };
     let executable = std::env::current_exe().ok();
-    if name == "weebshot-anime4k" {
+    let source_dirs: &[&str] = match name {
+        "weebshot-anime4k" => &[
+            "target/anime4k",
+            "target/anime4k/Release",
+            "dist/anime4k/bin",
+            "dist/weebshot",
+        ],
+        "weebshot-infer" => &["target/infer/release", "dist/weebshot"],
+        _ => &[],
+    };
+    if !source_dirs.is_empty() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         // Source launches can reuse the native build without copying it or changing PATH.
         if executable
             .as_ref()
             .is_some_and(|exe| exe.starts_with(root.join("target")))
         {
-            for directory in [
-                "target/anime4k",
-                "target/anime4k/Release",
-                "dist/anime4k/bin",
-                "dist/weebshot",
-            ] {
+            for directory in source_dirs {
                 let candidate = root.join(directory).join(&file);
                 if candidate.is_file() {
                     return candidate;

@@ -58,6 +58,8 @@ Default bindings. Every one can be changed in *Options → Shortcuts*; the help 
 | Copy screenshot to clipboard | `Ctrl+Shift+C` |
 | Export clip and copy to clipboard | `Shift+E` |
 | Copy stitch result to clipboard | `Alt+C` |
+| Run AI model (AI tab) | `B` |
+| Run AI model and copy the result | `Shift+B` |
 | Save subtitles as… | `Alt+S` |
 
 ### General

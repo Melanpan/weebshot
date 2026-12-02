@@ -7,8 +7,9 @@
 //!                    [--fill transparent|#rrggbb] [--mask <file|dir>] [--backend auto|webgpu|cpu]
 //! ```
 //!
-//! Machine-readable lines go to stdout as `key=value` (`backend=`, `progress=<done>/<total>`);
-//! `probe` prints one JSON object. Diagnostics go to stderr. A directory input processes every
+//! Machine-readable lines go to stdout as `key=value` (`backend=`, `progress=<done>/<total>`,
+//! `log=` for informational messages); `probe` prints one JSON object. Warnings and errors go
+//! to stderr. A directory input processes every
 //! PNG/JPEG/WebP in it in name order and writes PNGs with the same stems, loading the model once.
 
 mod manifest;
@@ -254,7 +255,11 @@ fn run(args: &RunArgs) -> Result<()> {
         }
         Err(e) => return Err(e),
     };
-    eprintln!("{} session ready in {:.2?}", manifest.id, t.elapsed());
+    emit(format_args!(
+        "log={} session ready in {:.2?}",
+        manifest.id,
+        t.elapsed()
+    ));
     emit(format_args!(
         "backend={}",
         if gpu { "webgpu" } else { "cpu" }
@@ -319,10 +324,10 @@ fn run(args: &RunArgs) -> Result<()> {
         drop(out_tx);
         writer.join().expect("writer thread panicked")
     })?;
-    eprintln!(
-        "{total} image(s) in {:.2?} on {}",
+    emit(format_args!(
+        "log={total} image(s) in {:.2?} on {}",
         t.elapsed(),
         if gpu { "WebGPU" } else { "CPU" }
-    );
+    ));
     Ok(())
 }

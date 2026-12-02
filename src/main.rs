@@ -7,6 +7,7 @@ mod fonts;
 mod keymap;
 mod log;
 mod mcp;
+mod models;
 mod player;
 mod settings;
 mod sounds;

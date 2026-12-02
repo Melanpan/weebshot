@@ -144,7 +144,7 @@ impl App {
                                 }
                                 JobState::Done => {
                                     let details = match (&job.output, job.size) {
-                                        (None, _) => "Copied".to_owned(),
+                                        (None, _) => job.done.to_owned(),
                                         (Some(_), Some(size)) => human_size(size),
                                         (Some(_), None) => "Saved".to_owned(),
                                     };

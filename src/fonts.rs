@@ -96,4 +96,5 @@ pub mod icon {
     pub const FOLDER: &str = "\u{e24a}";
     pub const DOWNLOAD: &str = "\u{e20c}";
     pub const SUBTITLES: &str = "\u{e1a4}";
+    pub const SPARKLE: &str = "\u{e6a2}";
 }
