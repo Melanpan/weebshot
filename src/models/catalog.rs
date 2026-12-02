@@ -53,7 +53,7 @@ pub const BEN3: ModelSpec = ModelSpec {
     license: "DINOv3 License (weights; BEN3 code is MIT)",
     homepage: "https://huggingface.co/PramaLLC/BEN3",
     // The weights are a derivative of Meta DINOv3 (1.b.i): redistributed copies must carry the
-    // DINOv3 License, so host it next to the model files.
+    // DINOv3 License, which the `models` release hosts as LICENSE-DINOv3.md.
     model: "ben3.onnx",
     input_name: "image",
     input_size: 1024,
@@ -75,8 +75,8 @@ pub const BEN3: ModelSpec = ModelSpec {
 pub const CATALOG: &[&ModelSpec] = &[&BEN3];
 
 /// Model files are release assets of the `models` tag: `<base>/<file>`, so file names must be
-/// unique across the catalog.
-// TODO: hosting for the exported ONNX files is still to be decided; publish them there first.
+/// unique across the catalog. That release is a pre-release, so the update check's
+/// `releases/latest` never returns it; it also carries NOTICE.md and each model's license.
 fn default_base() -> String {
     format!(
         "{}/releases/download/models",
