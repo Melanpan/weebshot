@@ -33,7 +33,7 @@ To release:
    (it becomes the release notes, which the in-app updater shows), and commit.
 2. Push the preparation commit and wait for CI to pass. Run the *Release* workflow manually
    on `main` to build and validate all packages without publishing.
-3. `git tag v0.5.0 && git push origin main v0.5.0`
+3. `git tag v0.6.0 && git push origin main v0.6.0`
 4. Wait for the *Release* workflow. Running copies of
    Weebshot will offer the update within a day (asset names must stay as they are — the updater
    looks for them).

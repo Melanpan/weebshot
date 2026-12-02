@@ -7,4 +7,4 @@ Exec=weebshot %f
 Icon=weebshot
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
-MimeType=video/x-matroska;video/mp4;video/webm;video/x-msvideo;video/quicktime;
+MimeType=video/x-matroska;video/mp4;video/webm;video/x-msvideo;video/quicktime;image/png;image/jpeg;image/webp;image/avif;image/bmp;image/tiff;

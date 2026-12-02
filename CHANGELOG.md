@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.6.0 — 2026-12-02
+
+This release adds optional background removal, opens images, and exports frame ranges as PNG
+files. It also fixes stitching of curving pans and two Windows export problems.
+
+### New features
+
+- **Background removal (optional).** The new **AI** tab cuts the subject out of a frame with
+  BEN3. Nothing is included or downloaded until you install the model in *Options → AI models*
+  (about 415 MB). It then runs offline, on the GPU when one is usable (Vulkan, Direct3D 12 or
+  Metal through WebGPU) and on the CPU otherwise.
+  - Works on the current frame, an In→Out range (WebM with transparency, APNG, GIF or a folder
+    of PNG frames), a stitch result, or an image.
+  - Transparent or solid-colour background; optionally also saves the mask.
+  - **Preview** (Ctrl+B) shows the result on the paused frame, in the tab and over the video, so
+    you can check it before saving.
+  - **PSD** (Alt+B) saves the untouched frame with the mask as its layer mask, to clean up the
+    edges by hand.
+  - Each model keeps its own settings. The weights come under the
+    [DINOv3 License](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md).
+  - [How to use it](https://github.com/Melanpan/weebshot/blob/v0.6.0/docs/ai.md).
+- **Open images.** PNG, JPEG, WebP, AVIF, BMP and TIFF open like a video, without a timeline:
+  save them in another format, crop, upscale with Anime4K, or remove the background. Paste a
+  picture with Ctrl+V (or *File → Paste picture or file*); a copied file opens the same way.
+- **PNG frames.** A new clip format exports every frame of the In→Out range (or every Nth, or a
+  target frame rate) as numbered PNGs in a new folder. The Auto Stitch window can export the
+  frames a stitch used, with a `frames.json` describing where each one sits.
+- **MCP:** `ai_run` and `models_list` for background removal, image support in `media_open`,
+  PNG frame exports, and stitch details in `jobs_get`.
+
+### Fixes
+
+- **Auto Stitch follows curving pans** instead of cutting them short, and splits a fast whip
+  pan off from a slower pan next to it instead of rejecting both.
+- **Windows:** GIF exports through MCP failed when gifsicle was enabled (long `\\?\` paths).
+- **Windows:** an export to the Desktop could leave a staging folder that Explorer showed but
+  couldn't open or delete.
+- Media tools are detected in the background, so the window opens faster.
+
+### Notes
+
+- The AI helper on macOS needs macOS 13.4 or later; the rest of weebshot still runs on 12.
+
 ## 0.5.0 — 2026-11-15
 
 This release adds optional local automation, searchable settings, and more capable Auto

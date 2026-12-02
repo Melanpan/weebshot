@@ -71,6 +71,9 @@ install -Dm0644 %{appdir}/usr/share/doc/weebshot/THIRD-PARTY.md %{buildroot}%{_d
 %doc %{_datadir}/doc/weebshot/
 
 %changelog
+* Wed Dec 02 2026 Weebshot contributors - 0.6.0-1
+- Release 0.6.0 with optional background removal, image support, and PNG frame exports.
+
 * Sun Nov 15 2026 Weebshot contributors - 0.5.0-1
 - Release 0.5.0 with MCP automation, searchable settings, and improved stitching.
 
