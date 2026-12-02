@@ -2,6 +2,7 @@
 
 pub mod anime4k;
 pub mod ffmpeg;
+pub mod frames;
 pub mod size;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -25,10 +26,19 @@ pub enum ClipFormat {
     Mkv,
     Gif,
     Webp,
+    /// Numbered PNG files in a new folder, one per kept source frame.
+    Frames,
 }
 
 impl ClipFormat {
-    pub const ALL: [Self; 5] = [Self::Webm, Self::Mp4, Self::Mkv, Self::Gif, Self::Webp];
+    pub const ALL: [Self; 6] = [
+        Self::Webm,
+        Self::Mp4,
+        Self::Mkv,
+        Self::Gif,
+        Self::Webp,
+        Self::Frames,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -37,6 +47,7 @@ impl ClipFormat {
             Self::Mkv => "MKV (H.264 + Opus)",
             Self::Gif => "GIF",
             Self::Webp => "Animated WebP",
+            Self::Frames => "PNG frames (folder)",
         }
     }
 
@@ -47,9 +58,11 @@ impl ClipFormat {
             Self::Mkv => "MKV",
             Self::Gif => "GIF",
             Self::Webp => "WebP",
+            Self::Frames => "PNG frames",
         }
     }
 
+    /// File extension; empty for [`Self::Frames`], whose output is a folder.
     pub fn ext(self) -> &'static str {
         match self {
             Self::Webm => "webm",
@@ -57,11 +70,16 @@ impl ClipFormat {
             Self::Mkv => "mkv",
             Self::Gif => "gif",
             Self::Webp => "webp",
+            Self::Frames => "",
         }
     }
 
     pub fn has_audio(self) -> bool {
-        !self.is_animation()
+        !self.is_animation() && !self.is_frames()
+    }
+
+    pub fn is_frames(self) -> bool {
+        self == Self::Frames
     }
 
     pub fn is_animation(self) -> bool {
@@ -69,7 +87,7 @@ impl ClipFormat {
     }
 
     pub fn supports_target_size(self) -> bool {
-        !self.is_animation()
+        !self.is_animation() && !self.is_frames()
     }
 
     pub fn supports_stream_copy(self) -> bool {
@@ -343,6 +361,11 @@ pub struct ClipJob {
     pub use_gifsicle: bool,
     /// Repeat the clip's content this many times in the output (1 = play once).
     pub loop_count: u32,
+    /// PNG frames: keep every Nth source frame.
+    pub frame_step: u32,
+    /// PNG frames: file names start with this; `None` = the output folder's name.
+    pub frame_prefix: Option<String>,
+    /// A new folder for [`ClipFormat::Frames`], otherwise a file.
     pub output: PathBuf,
 }
 
@@ -483,6 +506,8 @@ fn hide(path: &Path) {
 pub enum ExportJob {
     Clip(ClipJob),
     Image(anime4k::Job),
+    /// The source frames a stitch used, as PNGs in a new folder.
+    StitchFrames(crate::stitch::frames::FramesJob),
 }
 
 impl ExportJob {
@@ -490,6 +515,7 @@ impl ExportJob {
         match self {
             Self::Clip(job) => Some(&job.output),
             Self::Image(job) => job.output.as_deref(),
+            Self::StitchFrames(job) => Some(&job.output),
         }
     }
 }
@@ -666,6 +692,10 @@ impl Runner {
                             run_job(&tools, sub.id, clip, &sub.cancel, report).map(|()| None)
                         }
                         ExportJob::Image(image) => image.run(&tools, sub.id, &sub.cancel, report),
+                        ExportJob::StitchFrames(frames) => {
+                            run_stitch_frames(&tools, sub.id, frames, &sub.cancel, report)
+                                .map(|()| None)
+                        }
                     }
                 };
                 let result = match result {
@@ -778,19 +808,19 @@ fn run_job(
     // the GIF palette and above all the Anime4K FFV1 videos, which run to gigabytes
     // and would otherwise fill a RAM-backed /tmp.
     let scratch = Scratch::new(&std::env::temp_dir(), id)?;
-    let parent = job
-        .output
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let staging = Scratch::new(parent, id)?;
+    let staging = Scratch::new(staging_parent(&job.output), id)?;
     let tmp = TempFiles {
         passlog: staging.path.join("pass"),
         palette: staging.path.join("palette.png"),
     };
     let mut staged = job.clone();
     SubSource::prepare(&mut staged.subs, &scratch)?;
-    staged.output = staging.path.join(format!("clip.{}", job.format.ext()));
+    if job.format.is_frames() {
+        staged.output = staging.path.join("frames");
+        std::fs::create_dir(&staged.output)?;
+    } else {
+        staged.output = staging.path.join(format!("clip.{}", job.format.ext()));
+    }
     let steps = staged.build_steps(&tmp)?;
     let duration = job.duration().max(0.001);
     run_steps(tools, duration, &steps, cancel, report)?;
@@ -800,9 +830,62 @@ fn run_job(
     if job.output.exists() {
         bail!("Output already exists: {}", job.output.display());
     }
+    if job.format.is_frames() {
+        publish_frames(&staged.output, job, cancel)?;
+        return Ok(());
+    }
     std::fs::rename(&staged.output, &job.output)
         .with_context(|| format!("Could not publish {}", job.output.display()))?;
     Ok(())
+}
+
+fn staging_parent(output: &Path) -> &Path {
+    output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+fn run_stitch_frames(
+    tools: &Tools,
+    id: u64,
+    job: &crate::stitch::frames::FramesJob,
+    cancel: &AtomicBool,
+    report: impl Fn(f32, Option<f32>, &'static str),
+) -> Result<()> {
+    if job.output.exists() {
+        bail!("Output already exists: {}", job.output.display());
+    }
+    let staging = Scratch::new(staging_parent(&job.output), id)?;
+    crate::stitch::frames::save(&tools.ffmpeg, job, &staging.path, cancel, |f, stage| {
+        report(f, Some(f), stage)
+    })?;
+    frames::publish(&staging.path, &job.output, cancel, |name| {
+        Ok(name.to_owned())
+    })?;
+    Ok(())
+}
+
+/// Rename ffmpeg's `000000.png`, `000001.png`, … to `<prefix>_<source frame>.png`.
+fn publish_frames(staged: &Path, job: &ClipJob, cancel: &AtomicBool) -> Result<Vec<PathBuf>> {
+    let prefix = match &job.frame_prefix {
+        Some(prefix) => prefix.clone(),
+        None => job
+            .output
+            .file_name()
+            .context("The frames folder needs a name")?
+            .to_string_lossy()
+            .into_owned(),
+    };
+    let first = job.first_frame();
+    let step = u64::from(job.frame_step.max(1));
+    frames::publish(staged, &job.output, cancel, |name| {
+        let index: u64 = name
+            .strip_suffix(".png")
+            .and_then(|n| n.parse().ok())
+            .with_context(|| format!("Unexpected file in staging folder: {name}"))?;
+        Ok(frames::frame_name(&prefix, first + index * step))
+    })
 }
 
 fn run_steps(
@@ -1236,6 +1319,8 @@ mod tests {
             encoder: EncoderOptions::default(),
             use_gifsicle: false,
             loop_count: 1,
+            frame_step: 1,
+            frame_prefix: None,
             output: out_dir.join(name),
         }
     }

@@ -142,14 +142,14 @@ fn specs() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ),
         (
             "export_add",
-            "Queue a clip using current settings and markers, or explicit In/Out. Output extension must match format. Both subtitle mode queues the requested output plus a _raw sibling; returns job_id and job_ids.",
+            "Queue a clip using current settings and markers, or explicit In/Out. Output extension must match format. clip_format Frames instead writes numbered PNGs (<folder name>_<source frame>.png) into output, a new folder; settings.frames picks every Nth frame (every), about fps frames per second (fps, rounded to whole source frames) and a height cap. Both subtitle mode queues the requested output plus a _raw sibling; returns job_id and job_ids.",
             json!({"output":string,"base_directory":string,"in_seconds":number,"out_seconds":number,"settings":settings_schema(),"crop":crop_schema()}),
             vec!["output"],
         ),
         (
             "stitch_create",
-            "Queue the existing camera-pan Stitch engine, with markers or automatic boundaries. Saves PNG or editable layered PSD; no grid/collage layouts are implemented.",
-            json!({"output":string,"base_directory":string,"in_seconds":number,"out_seconds":number,"method":{"enum":["automatic","translation","two_vertical_layers","shift_and_scale","layered_motion"]},"sampling_fps":{"type":"number","minimum":1,"maximum":30},"search_seconds":{"type":"number","minimum":0.1,"maximum":60},"layer_divider_percent":{"type":"integer","minimum":10,"maximum":90},"prefer_background":boolean,"force":boolean}),
+            "Queue the existing camera-pan Stitch engine, with markers or automatic boundaries. Saves PNG or editable layered PSD; no grid/collage layouts are implemented. frames=true instead saves the source frames the stitch used as PNGs (<folder name>_<time>.png) plus frames.json with each frame's placement, into output, a new folder.",
+            json!({"output":string,"base_directory":string,"in_seconds":number,"out_seconds":number,"method":{"enum":["automatic","translation","two_vertical_layers","shift_and_scale","layered_motion"]},"sampling_fps":{"type":"number","minimum":1,"maximum":30},"search_seconds":{"type":"number","minimum":0.1,"maximum":60},"layer_divider_percent":{"type":"integer","minimum":10,"maximum":90},"prefer_background":boolean,"force":boolean,"frames":boolean}),
             vec!["output"],
         ),
         (
@@ -160,7 +160,7 @@ fn specs() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ),
         (
             "jobs_get",
-            "Read job progress/result. Completed Stitches include `stitch` details (covered range_seconds, frames, method, warning). preview=true returns at most 512px PNG for completed PNG/JPEG screenshots and PNG Stitches.",
+            "Read job progress/result. Completed Stitches include `stitch` details (covered range_seconds, frames, method, warning). Completed PNG frame folders include file_count and files (the first 1000 paths). preview=true returns at most 512px PNG for completed PNG/JPEG screenshots and PNG Stitches.",
             json!({"job_id":integer,"preview":boolean}),
             vec!["job_id"],
         ),
@@ -213,13 +213,14 @@ fn crop_schema() -> Value {
 }
 pub fn settings_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"properties":{
-        "clip_format":{"enum":["Webm","Mp4","Mkv","Gif","Webp"]},"quality":{"enum":["Small","Balanced","High"]},
+        "clip_format":{"enum":["Webm","Mp4","Mkv","Gif","Webp","Frames"]},"quality":{"enum":["Small","Balanced","High"]},
         "clip_stream_copy":{"type":"boolean"},"include_audio":{"type":"boolean"},"clip_subs":{"enum":["Off","Burned","Both"]},
         "shot_subs":{"enum":["Off","Burned","Both"]},"shot_format":{"enum":["Png","Jpg","Webp"]},
         "use_target_size":{"type":"boolean"},"target_mb":{"type":"number","minimum":0.01,"maximum":100000},
         "max_height":{"type":["integer","null"],"minimum":2,"maximum":16384},"max_fps":{"type":["integer","null"],"minimum":1,"maximum":240},
         "anim_height":{"type":["integer","null"],"minimum":2,"maximum":16384},"webp_height":{"type":["integer","null"],"minimum":2,"maximum":16384},
-        "anim_fps":{"type":"integer","minimum":1,"maximum":120},"loop_count":{"type":"integer","minimum":1,"maximum":100},
+        "anim_fps":{"type":"integer","minimum":1,"maximum":120},
+        "frames":{"type":"object","additionalProperties":false,"properties":{"every":{"type":"integer","minimum":1,"maximum":10000},"fps":{"type":["integer","null"],"minimum":1,"maximum":240},"height":{"type":["integer","null"],"minimum":2,"maximum":16384}}},"loop_count":{"type":"integer","minimum":1,"maximum":100},
         "anim":{"type":"object","additionalProperties":false,"properties":{"colors":{"type":"integer","minimum":2,"maximum":256},"dither":{"enum":["None","Bayer","FloydSteinberg","Sierra"]},"dedupe":{"type":"boolean"},"rect_diff":{"type":"boolean"},"gifsicle_optimize":{"type":"boolean"},"gifsicle_lossy":{"type":"integer","minimum":0,"maximum":200}}},
         "encoder":{"type":"object","additionalProperties":false,"properties":{"x264_preset":{"enum":["ultrafast","superfast","veryfast","faster","fast","medium","slow","slower","veryslow"]},"vp9_cpu_used":{"type":"integer","minimum":0,"maximum":5},"hw":{"enum":[null,"Nvenc","Qsv","Amf"]}}},
         "clip_anime4k":anime_schema(),"shot_anime4k":anime_schema()

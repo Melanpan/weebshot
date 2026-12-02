@@ -1,13 +1,14 @@
 //! Stitch presentation only; decoding and image processing belong to `crate::stitch`.
 use super::App;
 use crate::{
-    export::JobEvent,
+    export::{ClipFormat, ClipJob, ExportJob, JobEvent},
     fonts::icon,
-    stitch::{Job, Output},
+    stitch::{Job, Output, frames::FramesJob},
     theme::Palette,
     util::{fmt_ruler, fmt_time, time_tag, unique_path},
 };
 use eframe::egui;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -44,6 +45,8 @@ impl State {
 struct PreviewActions {
     save: bool,
     save_psd: bool,
+    /// Export the stitch's covered range (`false`) or just its frames (`true`) as PNGs.
+    export_frames: Option<bool>,
     copy: bool,
     apply_frames: bool,
     retry: bool,
@@ -400,6 +403,28 @@ impl State {
                             "Save the aligned frames and editable seam masks for Photoshop",
                         )
                         .clicked();
+                    ui.menu_button("PNG frames", |ui| {
+                        if ui
+                            .button("Export used frames")
+                            .on_hover_text(
+                                "Save the source frames this stitch is built from, with a frames.json of where each one sits, to stitch or fix by hand elsewhere",
+                            )
+                            .clicked()
+                        {
+                            actions.export_frames = Some(true);
+                        }
+                        if ui
+                            .button("Export range to frames")
+                            .on_hover_text(
+                                "Save every frame of the stitch's time range, using the PNG frames options of Capture → Clip",
+                            )
+                            .clicked()
+                        {
+                            actions.export_frames = Some(false);
+                        }
+                    })
+                    .response
+                    .on_hover_text("Export this stitch's frames as numbered PNGs (see the Queue tab)");
                     actions.copy = ui
                         .button(icon::CLIPBOARD)
                         .on_hover_text(copy_hint)
@@ -632,6 +657,9 @@ impl App {
         if actions.save_psd {
             self.save_stitch(ctx, true);
         }
+        if let Some(used) = actions.export_frames {
+            self.export_stitch_frames(used);
+        }
         if actions.apply_frames {
             self.apply_stitch_frames(ctx);
         }
@@ -691,14 +719,10 @@ impl App {
         self.load_clipboard_image(ctx, move || super::clipboard::read_image(&artifact.0));
     }
 
-    fn save_stitch(&mut self, ctx: &egui::Context, layered: bool) {
-        let Some(output) = &self.stitch.output else {
-            return;
-        };
-        if self.shot_rx.is_some() {
-            return self.error("Wait for the current image save to finish");
-        }
-        let source = self.stitch.request.as_ref().unwrap();
+    /// Output folder and file name stem for the current stitch.
+    fn stitch_destination(&self) -> Option<(PathBuf, String)> {
+        let output = self.stitch.output.as_ref()?;
+        let source = self.stitch.request.as_ref()?;
         let stem = source
             .input
             .file_stem()
@@ -713,8 +737,75 @@ impl App {
             .settings
             .out_dir
             .clone()
-            .or_else(|| source.input.parent().map(std::path::Path::to_path_buf))
+            .or_else(|| source.input.parent().map(Path::to_path_buf))
             .unwrap_or_default();
+        Some((dir, base))
+    }
+
+    /// Queue the stitch's frames as numbered PNGs in a new folder: the frames it is
+    /// built from (`used`), or every kept frame of its time range.
+    fn export_stitch_frames(&mut self, used: bool) {
+        let (Some(output), Some(source), Some((dir, base))) = (
+            self.stitch.output.as_ref(),
+            self.stitch.request.as_ref(),
+            self.stitch_destination(),
+        ) else {
+            return;
+        };
+        if self.stitch.frame_included != output.included {
+            return self.error("Apply frame changes before exporting frames");
+        }
+        let job = if used {
+            ExportJob::StitchFrames(FramesJob {
+                recipe: output.recipe.clone(),
+                included: output.included.clone(),
+                output: self.available_output(&dir, &format!("{base}_frames"), ""),
+                prefix: None,
+            })
+        } else {
+            let fps = source.source_fps.max(1.0);
+            let s = &self.settings;
+            let (start, last) = output.range;
+            ExportJob::Clip(ClipJob {
+                anime4k: Default::default(),
+                input: source.input.clone(),
+                start,
+                // Half a frame past the last stitched frame, so it is included.
+                end: (last + 0.5 / fps).min(source.duration),
+                format: ClipFormat::Frames,
+                stream_copy: false,
+                quality: s.quality,
+                target_mb: None,
+                audio_ff_index: None,
+                subs: None,
+                crop: None,
+                max_height: s.frames.height,
+                src_height: Some(output.recipe.frame_size().1),
+                max_fps: None,
+                src_fps: Some(fps),
+                fps: s.anim_fps,
+                anim: s.anim,
+                encoder: s.encoder.clone(),
+                use_gifsicle: false,
+                loop_count: 1,
+                frame_step: s.frames.step(fps),
+                frame_prefix: None,
+                output: self.available_output(&dir, &format!("{base}_range"), ""),
+            })
+        };
+        self.submit(job);
+        self.info("PNG frames export queued — see the Queue tab");
+    }
+
+    fn save_stitch(&mut self, ctx: &egui::Context, layered: bool) {
+        let (Some(output), Some((dir, base))) = (&self.stitch.output, self.stitch_destination())
+        else {
+            return;
+        };
+        if self.shot_rx.is_some() {
+            return self.error("Wait for the current image save to finish");
+        }
+        let source = self.stitch.request.as_ref().unwrap();
         let (format, extension) = if layered {
             ("Photoshop document", "psd")
         } else {

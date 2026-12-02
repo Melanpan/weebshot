@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::export::{AnimOptions, ClipFormat, EncoderOptions, Quality, SubMode};
+use crate::export::{
+    AnimOptions, ClipFormat, EncoderOptions, Quality, SubMode, frames::FrameOptions,
+};
 use crate::keymap::Keymap;
 use crate::theme::Theme;
 
@@ -110,6 +112,8 @@ pub struct Settings {
     pub webp_height: Option<u32>,
     pub anim_fps: u32,
     pub anim: AnimOptions,
+    /// PNG frames: which frames to keep and at what size.
+    pub frames: FrameOptions,
     pub include_audio: bool,
     pub clip_subs: SubMode,
     /// When the preview is zoomed in, export only the visible part.
@@ -183,6 +187,7 @@ impl Default for Settings {
             webp_height: Some(720),
             anim_fps: 15,
             anim: AnimOptions::default(),
+            frames: FrameOptions::default(),
             include_audio: true,
             clip_subs: SubMode::Burned,
             clip_crop: false,

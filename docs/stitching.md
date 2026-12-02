@@ -54,6 +54,23 @@ PSD export holds every layer in memory and is limited to 64 megapixels of
 layers, about thirty full-HD frames (rotated frames take more). Beyond that,
 untick some frames or shorten the range.
 
+**PNG frames** exports frames as numbered PNG files into a new folder beside the
+other stitch outputs, through the **Queue** tab:
+
+- **Export used frames** saves the source frames this stitch is built from (the
+  included ones, after frame selection), at native resolution, named by timestamp
+  (`…_frames_00m03s128.png`). A `frames.json` next to them lists each file with its
+  time and `x`/`y`: where the stitch placed the frame's top-left corner, in source
+  pixels. Layering the frames at those offsets rebuilds the stitch's canvas, which
+  makes them a starting point for stitching or fixing by hand in another editor.
+  For scale/rotation and two-layer stitches the offsets are approximate (the file
+  says so).
+- **Export range to frames** saves every frame of the stitch's covered time range,
+  using the **PNG frames** options from **Capture → Clip** (every Nth frame / target
+  fps and resolution); see [Clips](clips.md). Files are numbered by source frame.
+
+Apply frame-selection changes before exporting frames.
+
 **Retry** repeats the last stitch using the latest stitch settings. If the same
 video is still open and both In/Out marks are set, it uses those current marks.
 Otherwise it keeps the previous range or automatic search position. Seeking to a

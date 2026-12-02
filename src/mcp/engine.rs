@@ -284,6 +284,8 @@ impl Media {
         ))
     }
 }
+/// `jobs_get` lists at most this many paths of a PNG frames folder.
+const MAX_LISTED_FILES: usize = 1000;
 struct Job {
     state: Value,
     cancel: Arc<AtomicBool>,
@@ -291,6 +293,8 @@ struct Job {
     destination: PathBuf,
     staged: PathBuf,
     image: bool,
+    /// The output is a new folder of PNG frames rather than one file.
+    folder: bool,
 }
 pub struct Engine {
     pub media_revision: u64,
@@ -454,6 +458,27 @@ impl Engine {
                         });
                     }
                     if let Some(job) = self.jobs.get(&id)
+                        && job.folder
+                        && let Ok(out) = &result
+                    {
+                        let job = crate::stitch::frames::FramesJob {
+                            recipe: out.recipe.clone(),
+                            included: out.included.clone(),
+                            output: job.staged.clone(),
+                            prefix: Some(
+                                job.destination
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned(),
+                            ),
+                        };
+                        let cancel = self.jobs[&id].cancel.clone();
+                        self.runner()
+                            .submit(id, ExportJob::StitchFrames(job), cancel);
+                        continue;
+                    }
+                    if let Some(job) = self.jobs.get(&id)
                         && job.destination.extension().is_some_and(|e| e == "psd")
                         && let Ok(out) = &result
                     {
@@ -485,15 +510,32 @@ impl Engine {
             if job.cancel.load(Ordering::Relaxed) {
                 return Err("cancelled".into());
             }
+            if job.folder {
+                // Create-only: the destination folder is made here and never merged into.
+                return export::frames::publish(&job.staged, &job.destination, &job.cancel, |n| {
+                    Ok(n.to_owned())
+                })
+                .map(Some)
+                .map_err(|e| {
+                    format!("Could not publish output (choose a new folder name): {e:#}")
+                });
+            }
             // Atomic create-only publication on the destination filesystem. Never rename over a target.
             std::fs::hard_link(&job.staged, &job.destination)
+                .map(|()| None)
                 .map_err(|e| format!("Could not publish output (choose a new filename): {e}"))
         });
         match result {
-            Ok(()) => {
+            Ok(files) => {
                 job.state["status"] = json!("done");
                 job.state["progress"] = json!(1.0);
                 job.state["output"] = json!(job.destination);
+                if let Some(files) = files {
+                    job.state["file_count"] = json!(files.len());
+                    job.state["files"] =
+                        json!(files.iter().take(MAX_LISTED_FILES).collect::<Vec<_>>());
+                    job.state["files_truncated"] = json!(files.len() > MAX_LISTED_FILES);
+                }
             }
             Err(e) => {
                 job.state["status"] = json!(if job.cancel.load(Ordering::Relaxed) {
@@ -510,6 +552,7 @@ impl Engine {
         &mut self,
         output: &str,
         image: bool,
+        folder: bool,
         base: Option<&str>,
     ) -> Result<(u64, PathBuf, Arc<AtomicBool>)> {
         ensure!(
@@ -532,13 +575,19 @@ impl Engine {
         let id = self.next_id;
         self.next_id += 1;
         let staging = Scratch::new(destination.parent().unwrap(), id)?;
-        let staged = staging.path.join("output").with_extension(
-            destination
-                .extension()
-                .context("Output needs a supported extension")?,
-        );
+        let staged = if folder {
+            // The export publishes a complete folder here, then `finish` moves its
+            // files into a newly created destination folder.
+            staging.path.join("output")
+        } else {
+            staging.path.join("output").with_extension(
+                destination
+                    .extension()
+                    .context("Output needs a supported extension")?,
+            )
+        };
         let cancel = Arc::new(AtomicBool::new(false));
-        self.jobs.insert(id,Job {state:json!({"job_id":id,"status":"queued","progress":0.0,"destination":destination,"base_directory":base}),cancel:cancel.clone(),staging:Some(staging),destination,staged:staged.clone(),image});
+        self.jobs.insert(id,Job {state:json!({"job_id":id,"status":"queued","progress":0.0,"destination":destination,"base_directory":base}),cancel:cancel.clone(),staging:Some(staging),destination,staged:staged.clone(),image,folder});
         Ok((id, staged, cancel))
     }
     fn reserve_outputs(
@@ -546,26 +595,37 @@ impl Engine {
         output: &str,
         both: bool,
         image: bool,
+        folder: bool,
         base: Option<&str>,
     ) -> Result<Vec<(u64, PathBuf, Arc<AtomicBool>)>> {
         let mut paths = vec![PathBuf::from(output)];
         if both {
             let path = Path::new(output);
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .context("Output needs a filename")?;
-            let ext = path
-                .extension()
-                .and_then(|s| s.to_str())
-                .context("Output needs an extension")?;
-            paths.push(path.with_file_name(format!("{stem}_raw.{ext}")));
+            let raw = if folder {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .context("Output needs a folder name")?;
+                format!("{name}_raw")
+            } else {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .context("Output needs a filename")?;
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .context("Output needs an extension")?;
+                format!("{stem}_raw.{ext}")
+            };
+            paths.push(path.with_file_name(raw));
         }
         let mut reserved = Vec::new();
         for path in paths {
             match self.reserve(
                 path.to_str().context("Output is not valid UTF-8")?,
                 image,
+                folder,
                 base,
             ) {
                 Ok(job) => reserved.push(job),
@@ -813,7 +873,7 @@ impl Engine {
             && a.get("subtitles").is_none()
             && job.subs.is_some();
         let reservations =
-            self.reserve_outputs(output, both, true, a["base_directory"].as_str())?;
+            self.reserve_outputs(output, both, true, false, a["base_directory"].as_str())?;
         let ids = reservations.iter().map(|r| r.0).collect::<Vec<_>>();
         for (n, (id, staged, cancel)) in reservations.into_iter().enumerate() {
             let mut job = job.clone();
@@ -860,11 +920,19 @@ impl Engine {
             m.duration,
         )?;
         let output = a["output"].as_str().unwrap();
-        ensure!(
-            Path::new(output).extension().and_then(|s| s.to_str()) == Some(s.clip_format.ext()),
-            "Output extension must match clip_format ({})",
-            s.clip_format.ext()
-        );
+        let folder = s.clip_format.is_frames();
+        if folder {
+            ensure!(
+                !s.clip_anime4k.enabled,
+                "Anime4K upscaling is not available for PNG frames"
+            );
+        } else {
+            ensure!(
+                Path::new(output).extension().and_then(|s| s.to_str()) == Some(s.clip_format.ext()),
+                "Output extension must match clip_format ({})",
+                s.clip_format.ext()
+            );
+        }
         ensure!(
             !s.clip_stream_copy || s.clip_format.supports_stream_copy(),
             "Stream copy supports Mp4 and Mkv only"
@@ -895,6 +963,7 @@ impl Engine {
             max_height: match s.clip_format {
                 export::ClipFormat::Gif => s.anim_height,
                 export::ClipFormat::Webp => s.webp_height,
+                export::ClipFormat::Frames => s.frames.height,
                 _ => s.max_height,
             },
             src_height: Some(m.height),
@@ -903,7 +972,9 @@ impl Engine {
             fps: s.anim_fps,
             anim: s.anim,
             encoder: s.encoder,
-            loop_count: s.loop_count,
+            loop_count: if folder { 1 } else { s.loop_count },
+            frame_step: s.frames.step(m.fps),
+            frame_prefix: None,
             anime4k: s.clip_anime4k,
             use_gifsicle: self.tools().gifsicle.is_some(),
             output: PathBuf::new(),
@@ -911,11 +982,20 @@ impl Engine {
         job.target_video_kbps()?;
         let both = s.clip_subs == export::SubMode::Both && job.subs.is_some();
         let reservations =
-            self.reserve_outputs(output, both, false, a["base_directory"].as_str())?;
+            self.reserve_outputs(output, both, false, folder, a["base_directory"].as_str())?;
         let ids = reservations.iter().map(|r| r.0).collect::<Vec<_>>();
         for (n, (id, staged, cancel)) in reservations.into_iter().enumerate() {
             let mut job = job.clone();
             job.output = staged;
+            // The staged folder is called "output"; name files after the real one.
+            job.frame_prefix = folder.then(|| {
+                self.jobs[&id]
+                    .destination
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            });
             if n > 0 {
                 job.subs = None;
             }
@@ -926,12 +1006,14 @@ impl Engine {
     fn stitch(&mut self, a: &Value) -> Result<Value> {
         let m = self.active()?;
         let output = a["output"].as_str().unwrap();
+        let frames = a["frames"].as_bool().unwrap_or(false);
         ensure!(
-            matches!(
-                Path::new(output).extension().and_then(|s| s.to_str()),
-                Some("png" | "psd")
-            ),
-            "Stitch output must be PNG or PSD"
+            frames
+                || matches!(
+                    Path::new(output).extension().and_then(|s| s.to_str()),
+                    Some("png" | "psd")
+                ),
+            "Stitch output must be PNG or PSD, or a new folder with frames=true"
         );
         let selected = match (
             a["in_seconds"].as_f64().or(self.in_point),
@@ -970,7 +1052,8 @@ impl Engine {
         };
         let (id, _, cancel) = self.reserve(
             output,
-            Path::new(output).extension().is_some_and(|e| e == "png"),
+            !frames && Path::new(output).extension().is_some_and(|e| e == "png"),
+            frames,
             a["base_directory"].as_str(),
         )?;
         self.runner().submit_stitch(id, job, cancel);

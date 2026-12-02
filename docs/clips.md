@@ -45,8 +45,28 @@ the clipboard with a partial set.
 | MKV | H.264 + Opus | Archiving a cut. |
 | GIF | — | Places that only take GIFs. Large; see [GIFs](gifs.md). |
 | Animated WebP | — | A much smaller GIF alternative where supported. |
+| PNG frames | — | Every frame as a lossless image, for editing or hand-stitching. See below. |
 
 Re-encoded video is converted to 8-bit 4:2:0 for broad playback compatibility, with frame-accurate cuts.
+
+## PNG frames
+
+**PNG frames (folder)** saves the In→Out range as numbered 8-bit PNG files instead of a video.
+They go into a new folder named like a clip would be, and each file is named
+`<folder name>_<source frame number>.png`, e.g. `episode_00m12s679-00m13s639_000304.png`.
+The number is the frame's position in the whole video (the same count the frame readout under
+the preview shows), so frames from several exports never collide or sort out of order.
+
+- **Keep** — *Every frame*; *Every Nth* (one in every N source frames); or *Target fps*,
+  which keeps about that many frames per second, rounded to a whole step so every file is still
+  an exact source frame (12 fps from a 23.976 fps source keeps every 2nd frame).
+- **Resolution** — *Original* or a maximum height. Never upscales.
+- **Subtitles** and **Match preview (zoom)** work as for clips; *Both* makes a `…_raw` folder too.
+
+The panel shows how many files the range produces. A 1080p PNG is about 2–4 MB, so a minute of
+every frame is several gigabytes. Frames are written to a hidden staging folder first and
+moved into place when the export finishes; cancelling leaves nothing behind. Audio, loop,
+Anime4K and the clipboard **Copy** do not apply to frame exports.
 
 ## Copy without re-encoding
 

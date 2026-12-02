@@ -106,8 +106,10 @@ pub fn unique_path_avoiding(
     ext: &str,
     reserved: impl Fn(&Path) -> bool,
 ) -> PathBuf {
-    std::iter::once(dir.join(format!("{stem}.{ext}")))
-        .chain((2..).map(|n| dir.join(format!("{stem} ({n}).{ext}"))))
+    // An empty extension names a folder (PNG frames).
+    let dot = if ext.is_empty() { "" } else { "." };
+    std::iter::once(dir.join(format!("{stem}{dot}{ext}")))
+        .chain((2..).map(|n| dir.join(format!("{stem} ({n}){dot}{ext}"))))
         .find(|path| !reserved(path) && !path.exists())
         .unwrap()
 }
@@ -154,6 +156,9 @@ mod tests {
         let reserved = dir.join("queued.mp4");
         let output = unique_path_avoiding(dir, "queued", "mp4", |path| path == reserved);
         assert_eq!(output, dir.join("queued (2).mp4"));
+        let folder = dir.join("frames");
+        let output = unique_path_avoiding(dir, "frames", "", |path| path == folder);
+        assert_eq!(output, dir.join("frames (2)"));
     }
 
     #[test]

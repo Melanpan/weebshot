@@ -138,7 +138,11 @@ impl App {
                 (
                     Action::ExportClip,
                     Action::CopyClip,
-                    "Export Clip",
+                    if self.settings.clip_format.is_frames() {
+                        "Export Frames"
+                    } else {
+                        "Export Clip"
+                    },
                     self.player.file.is_some()
                         && self.tool_status.ffmpeg.is_ok()
                         && self.has_range(),
@@ -160,9 +164,12 @@ impl App {
                 } else {
                     format!("{hint} ({shortcut})")
                 };
+                // PNG frames go to a folder; there is no file to put on the clipboard.
+                let can_copy =
+                    ready && !(copy == Action::CopyClip && self.settings.clip_format.is_frames());
                 if ui
                     .add_enabled(
-                        ready,
+                        can_copy,
                         egui::Button::new(format!("{} Copy", icon::CLIPBOARD))
                             .min_size(vec2(0.0, 28.0)),
                     )
@@ -540,6 +547,21 @@ impl App {
             return;
         }
 
+        if format.is_frames() {
+            self.frames_ui(ui, duration);
+            ui.separator();
+            heading(ui, "Subtitles");
+            let has_subs = self.player.sid.is_some();
+            Self::sub_mode_ui(ui, &mut self.settings.clip_subs, has_subs);
+            let crop = self.view_crop();
+            Self::crop_ui(
+                ui,
+                &mut self.settings.clip_crop,
+                crop,
+                "Match preview (zoom)",
+            );
+            return;
+        }
         if format.is_animation() {
             self.anim_ui(ui, duration);
         } else {
@@ -648,6 +670,88 @@ impl App {
                 });
             ui.end_row();
         });
+    }
+
+    fn frames_ui(&mut self, ui: &mut egui::Ui, duration: f64) {
+        #[derive(PartialEq)]
+        enum Keep {
+            All,
+            Nth,
+            Fps,
+        }
+        let p = self.palette;
+        let src_fps = self.player.fps;
+        let src_height = self.player.video_height;
+        let f = &mut self.settings.frames;
+        let mut keep = if f.fps.is_some() {
+            Keep::Fps
+        } else if f.every > 1 {
+            Keep::Nth
+        } else {
+            Keep::All
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.weak("Keep");
+            ui.selectable_value(&mut keep, Keep::All, "Every frame");
+            ui.selectable_value(&mut keep, Keep::Nth, "Every Nth")
+                .on_hover_text("Skip frames: keep one in every N source frames");
+            ui.selectable_value(&mut keep, Keep::Fps, "Target fps")
+                .on_hover_text(
+                    "Keep about this many frames per second; rounded to whole source frames",
+                );
+        });
+        match keep {
+            Keep::All => {
+                f.fps = None;
+                f.every = 1;
+            }
+            Keep::Nth => {
+                f.fps = None;
+                f.every = f.every.max(2);
+                ui.horizontal(|ui| {
+                    ui.weak("One in every");
+                    ui.add(egui::DragValue::new(&mut f.every).range(2..=1000));
+                    ui.weak("frames");
+                });
+            }
+            Keep::Fps => {
+                let fps = f.fps.get_or_insert(12);
+                ui.horizontal(|ui| {
+                    ui.weak("About");
+                    ui.add(egui::DragValue::new(fps).range(1..=120).suffix(" fps"));
+                });
+            }
+        }
+        egui::Grid::new("frames_video")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.weak("Resolution");
+                egui::ComboBox::from_id_salt("frames_height")
+                    .selected_text(height_label(f.height))
+                    .show_ui(ui, |ui| {
+                        for &h in HEIGHT_PRESETS {
+                            ui.selectable_value(&mut f.height, h, height_label(h));
+                        }
+                    });
+                ui.end_row();
+            });
+        let step = f.step(src_fps);
+        if duration > 0.0 && src_fps > 0.0 {
+            let count = f.estimate(duration, src_fps);
+            let rate = src_fps / f64::from(step);
+            ui.weak(format!(
+                "≈ {count} PNG{} at {rate:.2} fps",
+                if count == 1 { "" } else { "s" }
+            ));
+            let height = f.height.or(src_height).unwrap_or(1080);
+            if count > 2000 || (height >= 1080 && count > 500) {
+                ui.colored_label(
+                    p.warn,
+                    "That's a lot of files: a 1080p PNG is about 2–4 MB.",
+                );
+            }
+        }
+        ui.weak("Saved into a new folder, named after the clip, as <name>_<frame number>.png.");
     }
 
     fn anim_ui(&mut self, ui: &mut egui::Ui, duration: f64) {

@@ -840,12 +840,21 @@ impl App {
 
         let s = &self.settings;
         let format = s.clip_format;
+        if format.is_frames() && copy {
+            return self
+                .error("PNG frames export to a folder; they can't be copied to the clipboard");
+        }
         let stream_copy = s.clip_stream_copy && format.supports_stream_copy();
         let audio_ff_index = (s.include_audio && format.has_audio())
             .then(|| self.player.current(TrackKind::Audio)?.ff_index)
             .flatten();
         let base = ClipJob {
-            anime4k: s.clip_anime4k,
+            // The sidebar hides Anime4K for PNG frames.
+            anime4k: if format.is_frames() {
+                Default::default()
+            } else {
+                s.clip_anime4k
+            },
             input,
             start,
             end,
@@ -859,6 +868,7 @@ impl App {
             max_height: match format {
                 ClipFormat::Gif => s.anim_height,
                 ClipFormat::Webp => s.webp_height,
+                ClipFormat::Frames => s.frames.height,
                 _ => s.max_height,
             },
             src_height: self.player.video_height,
@@ -868,7 +878,13 @@ impl App {
             anim: s.anim,
             encoder: s.encoder.clone(),
             use_gifsicle: self.tools.gifsicle.is_some(),
-            loop_count: s.loop_count.max(1),
+            loop_count: if format.is_frames() {
+                1
+            } else {
+                s.loop_count.max(1)
+            },
+            frame_step: s.frames.step(self.player.fps),
+            frame_prefix: None,
             output: PathBuf::new(),
         };
         if let Err(e) = base.target_video_kbps() {
@@ -963,6 +979,9 @@ impl App {
                 fmt_time(clip.end),
             )),
             ExportJob::Image(_) => None,
+            ExportJob::StitchFrames(frames) => frames
+                .range()
+                .map(|(a, b)| format!("Stitch frames · {} → {}", fmt_time(a), fmt_time(b))),
         };
         log::info("export", format!("queued {name}"));
         self.runner.submit(id, job.clone(), cancel.clone());
@@ -1036,11 +1055,14 @@ impl App {
                     job.state = match result {
                         Ok(()) => {
                             job.retry = None;
-                            job.size = job
-                                .output
-                                .as_deref()
-                                .and_then(|path| std::fs::metadata(path).ok())
-                                .map(|metadata| metadata.len());
+                            job.size = job.output.as_deref().and_then(|path| {
+                                let metadata = std::fs::metadata(path).ok()?;
+                                if metadata.is_dir() {
+                                    export::frames::folder_size(path)
+                                } else {
+                                    Some(metadata.len())
+                                }
+                            });
                             JobState::Done
                         }
                         Err(e) => {

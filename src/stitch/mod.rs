@@ -2,6 +2,7 @@
 mod compose;
 mod decode;
 mod forced;
+pub mod frames;
 mod layers;
 mod motion;
 mod planes;
@@ -237,6 +238,13 @@ pub struct Recipe {
     forced: bool,
     /// Shift each frame's broad colour to agree with the frames before it.
     even_seams: bool,
+}
+
+impl Recipe {
+    /// Source frame size in pixels.
+    pub fn frame_size(&self) -> (u32, u32) {
+        self.native
+    }
 }
 
 pub struct Output {

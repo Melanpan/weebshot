@@ -163,7 +163,7 @@ impl ClipJob {
                     160
                 }
             }
-            ClipFormat::Gif | ClipFormat::Webp => 0,
+            ClipFormat::Gif | ClipFormat::Webp | ClipFormat::Frames => 0,
         }
     }
 
@@ -441,6 +441,7 @@ impl ClipJob {
                 a
             }
             ClipFormat::Gif => strings(["-c:v", "gif", "-loop", "0"]).collect(),
+            ClipFormat::Frames => strings(["-c:v", "png"]).collect(),
             ClipFormat::Webp => strings([
                 "-c:v",
                 "libwebp_anim",
@@ -599,6 +600,9 @@ impl ClipJob {
                 reports_progress: true,
             }]);
         }
+        if self.format.is_frames() {
+            return self.frame_steps();
+        }
         if self.format == ClipFormat::Gif {
             let mut steps = self.upscale_steps(tmp);
             steps.extend(self.gif_steps(tmp));
@@ -698,6 +702,92 @@ impl ClipJob {
             });
         }
         Ok(steps)
+    }
+
+    /// Where a PNG frames export seeks: a quarter frame early, like [`StillJob`], so the
+    /// first frame ffmpeg keeps is the one at `start`.
+    fn frame_seek(&self) -> f64 {
+        let fps = self.src_fps.filter(|f| *f > 0.0).unwrap_or(24.0);
+        (self.start - 0.25 / fps).max(0.0)
+    }
+
+    /// Source frame number of the first PNG in a frames export.
+    pub fn first_frame(&self) -> u64 {
+        crate::util::frame_at(
+            self.start,
+            self.src_fps.filter(|f| *f > 0.0).unwrap_or(24.0),
+        )
+    }
+
+    /// How many PNGs a frames export writes: every `frame_step`th source frame from
+    /// [`Self::first_frame`] that starts before `end`, like the other formats' In/Out
+    /// range. ffmpeg's `-t` alone can let one more frame through.
+    pub fn frame_count(&self) -> u64 {
+        let fps = self.src_fps.filter(|f| *f > 0.0).unwrap_or(24.0);
+        // A quarter-frame tolerance absorbs container timestamp rounding.
+        let end = (self.end * fps - 0.25).ceil().max(0.0) as u64;
+        end.saturating_sub(self.first_frame())
+            .div_ceil(u64::from(self.frame_step.max(1)))
+    }
+
+    /// PNG frames: decode the range once and write every `frame_step`th frame as an
+    /// 8-bit PNG numbered from 0 into the `output` folder; the runner renames them to
+    /// source frame numbers when it publishes the folder.
+    fn frame_steps(&self) -> Result<Vec<Step>> {
+        ensure!(
+            !self.anime4k.enabled,
+            "Anime4K upscaling is not available for PNG frames"
+        );
+        let seek = self.frame_seek();
+        let (input, mut filters) = subtitle_chain(seek, self.subs.as_ref(), self.crop, false);
+        let height = self.crop.map(|crop| crop.height).or(self.src_height);
+        if let Some(h) = self.max_height
+            && height.is_none_or(|src| h < src)
+        {
+            filters.push(format!("scale=-2:{h}:flags=lanczos"));
+        }
+        if self.frame_step > 1 {
+            filters.push(format!("select=not(mod(n\\,{}))", self.frame_step));
+        }
+        // 10-bit sources would otherwise become 16-bit PNGs, like screenshots.
+        filters.push("format=rgb24".into());
+        let mut args = Self::progress_args();
+        args.extend([
+            "-ss".into(),
+            secs(seek),
+            "-t".into(),
+            secs(self.end - seek),
+            "-i".into(),
+            self.input.to_string_lossy().into_owned(),
+            "-filter_complex".into(),
+            format!("{input}{}[v]", filters.join(",")),
+            "-map".into(),
+            "[v]".into(),
+        ]);
+        let count = self.frame_count();
+        ensure!(count > 0, "The In→Out range contains no frames");
+        args.extend(["-frames:v".into(), count.to_string()]);
+        args.extend(strings([
+            "-an",
+            "-sn",
+            "-dn",
+            "-fps_mode",
+            "passthrough",
+            "-c:v",
+            "png",
+            "-f",
+            "image2",
+            "-start_number",
+            "0",
+        ]));
+        args.push(self.output.join("%06d.png").to_string_lossy().into_owned());
+        Ok(vec![Step {
+            tool: Tool::Ffmpeg,
+            args,
+            label: "Writing PNG frames",
+            weight: 1.0,
+            reports_progress: true,
+        }])
     }
 
     /// GIF: build an optimal palette first, then encode with it, then optionally
@@ -818,6 +908,8 @@ mod tests {
             encoder: EncoderOptions::default(),
             use_gifsicle: false,
             loop_count: 1,
+            frame_step: 1,
+            frame_prefix: None,
             output: PathBuf::from(r"C:\out\clip.webm"),
         }
     }
@@ -1160,6 +1252,84 @@ mod tests {
         let mut w = job(ClipFormat::Webm);
         w.encoder.hw = Some(HwEncoder::Nvenc);
         assert!(joined(&w.build_steps(&tmp()).unwrap()[0]).contains("libvpx-vp9"));
+    }
+
+    #[test]
+    fn frames_write_numbered_pngs_from_the_exact_start_frame() {
+        let mut j = job(ClipFormat::Frames);
+        j.output = PathBuf::from("staged");
+        let steps = j.build_steps(&tmp()).unwrap();
+        assert_eq!(steps.len(), 1);
+        let a = joined(&steps[0]);
+        // A quarter frame early: 83.5 - 0.25 / 23.976.
+        assert!(a.contains("-ss 83.490 -t 10.010 -i"), "{a}");
+        assert!(a.contains("[0:v:0]format=rgb24[v]"), "{a}");
+        assert!(a.contains("-an -sn -dn -fps_mode passthrough -c:v png -f image2 -start_number 0"));
+        assert!(
+            a.ends_with(
+                &PathBuf::from("staged")
+                    .join("%06d.png")
+                    .to_string_lossy()
+                    .into_owned()
+            )
+        );
+        assert!(steps[0].reports_progress);
+        assert_eq!(j.first_frame(), 2002);
+        // 10 s at 23.976 fps from frame 2002: frames 2002..=2241.
+        assert_eq!(j.frame_count(), 240);
+        assert!(a.contains("-frames:v 240 -an"), "{a}");
+        for option in ["libopus", "-crf", "yuv420p", "fps="] {
+            assert!(!a.contains(option), "{option} in a frames export");
+        }
+    }
+
+    #[test]
+    fn frame_count_is_half_open_and_follows_the_step() {
+        let fps = 24000.0 / 1001.0;
+        let mut j = job(ClipFormat::Frames);
+        j.src_fps = Some(fps);
+        j.start = 1442.0 / fps;
+        // Out exactly on a frame excludes that frame, like a clip's Out point.
+        j.end = 1466.0 / fps;
+        assert_eq!(j.frame_count(), 24);
+        // Millisecond-rounded container times still land on the same frames.
+        j.start = 60.143;
+        j.end = 61.144;
+        assert_eq!((j.first_frame(), j.frame_count()), (1442, 24));
+        j.end = 61.18;
+        assert_eq!(j.frame_count(), 25);
+        j.frame_step = 3;
+        assert_eq!(j.frame_count(), 9);
+        j.end = j.start;
+        assert_eq!(j.frame_count(), 0);
+        assert!(j.build_steps(&tmp()).is_err());
+    }
+
+    #[test]
+    fn frames_step_scale_crop_and_subs() {
+        let mut j = job(ClipFormat::Frames);
+        j.frame_step = 3;
+        j.max_height = Some(720);
+        j.crop = Some(Crop {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 1080,
+        });
+        j.subs = Some(SubSource::Text {
+            path: PathBuf::from("a.ass"),
+            stream: 0,
+        });
+        let a = joined(&j.build_steps(&tmp()).unwrap()[0]);
+        assert!(
+            a.contains("[0:v:0]crop=1280:1080:0:0,setpts=PTS+83.490/TB,subtitles=filename=a.ass:si=0,setpts=PTS-STARTPTS,scale=-2:720:flags=lanczos,select=not(mod(n\\,3)),format=rgb24[v]"),
+            "{a}"
+        );
+        j.max_height = Some(1440);
+        let a = joined(&j.build_steps(&tmp()).unwrap()[0]);
+        assert!(!a.contains("scale="), "never upscales");
+        j.anime4k.enabled = true;
+        assert!(j.build_steps(&tmp()).is_err());
     }
 
     #[test]
