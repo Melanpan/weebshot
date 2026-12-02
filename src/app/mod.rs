@@ -58,6 +58,7 @@ enum OptionsPage {
     Export,
     Appearance,
     Shortcuts,
+    Ai,
     Advanced,
 }
 
@@ -1369,6 +1370,7 @@ impl App {
             Action::CopyStitch => self.copy_stitch(ctx),
             Action::AiRun => self.run_ai(false),
             Action::AiCopy => self.run_ai(true),
+            Action::AiPreview => self.toggle_ai_preview(ctx),
             Action::ExportSubtitles => self.export_subtitles(),
             Action::ToggleDock => {
                 self.settings.show_inspector = true;
@@ -1703,6 +1705,7 @@ impl eframe::App for App {
         self.poll_jobs();
         self.poll_screenshots();
         self.poll_clipboard();
+        self.poll_ai_preview(ctx);
         self.update_window_title(ctx);
     }
 

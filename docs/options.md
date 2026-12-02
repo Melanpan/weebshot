@@ -65,3 +65,8 @@ The [Keyboard shortcuts](shortcuts.md) page in this help always lists your curre
 
 Auto Stitch settings under **Export** control analysis rate, search duration in each
 direction, and short pause handling. See [Auto Stitch](stitching.md).
+
+## AI models
+
+Install and remove the optional models used by the AI tab, choose the **Device** they run on
+(Auto, GPU or CPU) and the **Models folder**. See [AI tools](ai.md).

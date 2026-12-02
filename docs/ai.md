@@ -8,9 +8,11 @@ and gives it a transparent background.
 
 ## Installing a model
 
-Models are large, so weebshot doesn't ship them. In the **AI** tab, click **Install** next to a
-model. The download (about 415 MB for BEN3) appears in the **Queue** tab, where you can cancel it.
-After downloading, weebshot checks every file against its known checksum before using it.
+Models are large, so weebshot doesn't ship them. Install them in *Options → AI models* (or click
+**Manage models…** in the AI tab), with **Install** next to a model. Until a model is installed,
+the AI tab offers the same Install buttons. The download (about 415 MB for BEN3) appears in the
+**Queue** tab, where you can cancel it. After downloading, weebshot checks every file against its
+known checksum before using it.
 
 If you already have the model files, for example on a machine without internet access, use
 **From folder…** and pick the folder that contains them.
@@ -19,7 +21,8 @@ Each model has its own licence, linked from the tab. BEN3 is fine-tuned from Met
 weights come under the [DINOv3 License](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md).
 It allows personal and commercial use but restricts some uses, such as military applications.
 
-Models are stored per user:
+Models are stored per user, unless you choose another **Models folder** in *Options → AI models*
+(models already installed aren't moved):
 
 | System | Folder |
 | --- | --- |
@@ -29,9 +32,14 @@ Models are stored per user:
 
 **Remove** deletes an installed model. It is unavailable while the Queue is busy.
 
+## Choosing a model
+
+Installed models appear at the top of the AI tab (as a drop-down once there are many). Each model
+keeps its own settings, so switching models never mixes up their options.
+
 ## Removing a background
 
-1. Choose the **Source**:
+1. Choose **BEN3** and the **Source**:
    - **Current frame**: the frame on screen. If **Match preview (zoom)** is on in the Capture
      tab, only the visible part is used.
    - **In→Out**: every frame of the marked range (see [Clips](clips.md) for marking).
@@ -40,6 +48,14 @@ Models are stored per user:
    keying in a video editor.
 3. Click **Remove Background** ([B](key:AiRun)). For a single frame or a stitch, **Copy**
    ([Shift+B](key:AiCopy)) puts the result on the clipboard instead of saving it.
+
+### Preview
+
+**Preview** ([Ctrl+B](key:AiPreview)) tries the model on the paused frame without saving
+anything. The result appears in the AI tab and, with **In player** on, over the video. Hold
+**Hold to compare** on the video to see the original frame. The preview follows the frame while
+paused, so you can step through a scene to check it, and background changes show instantly.
+Click **Preview** again or **×** to close it.
 
 Results are saved to the output folder with `_cutout` added to the usual name. **Also save the
 mask** adds a greyscale `_mask.png` that you can use as a matte in other programs.
@@ -62,7 +78,7 @@ GPU and several seconds per frame on a CPU. The tab shows how many frames the ra
 
 ## GPU or CPU
 
-**Device** chooses where the model runs:
+**Device** in *Options → AI models* chooses where every model runs:
 
 - **Auto** (recommended) uses the GPU through WebGPU (Vulkan on Linux, Direct3D 12 on Windows,
   Metal on macOS) and falls back to the CPU if the GPU can't run it. It also uses the CPU when
@@ -71,7 +87,8 @@ GPU and several seconds per frame on a CPU. The tab shows how many frames the ra
 - **GPU** fails rather than falling back.
 - **CPU** always uses the CPU.
 
-The AI tab shows which GPU was found, and the Logs tab shows which device each run used.
+*Options → AI models* shows which GPU was found, and the Logs tab shows which device each run
+used.
 
 ## Troubleshooting
 

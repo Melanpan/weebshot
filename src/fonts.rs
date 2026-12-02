@@ -97,4 +97,5 @@ pub mod icon {
     pub const DOWNLOAD: &str = "\u{e20c}";
     pub const SUBTITLES: &str = "\u{e1a4}";
     pub const SPARKLE: &str = "\u{e6a2}";
+    pub const EYE: &str = "\u{e220}";
 }

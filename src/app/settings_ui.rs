@@ -10,6 +10,7 @@ impl OptionsPage {
             Self::Export => "Export",
             Self::Appearance => "Appearance",
             Self::Shortcuts => "Shortcuts",
+            Self::Ai => "AI models",
             Self::Advanced => "Advanced",
         }
     }
@@ -59,6 +60,9 @@ settings! {
     Theme, Appearance, "Theme", "Colour theme", "Choose a theme for every window.", "color gruvbox dark light nord catppuccin dracula studio";
     Scale, Appearance, "Interface", "Interface size", "Adjust the interface scale.", "zoom DPI scaling percentage";
     Bindings, Shortcuts, "Bindings", "Keyboard shortcuts", "Search command names or assigned keys; record, clear or reset bindings.", "keymap hotkeys conflict reset";
+    Models, Ai, "Models", "Install or remove AI models", "Download models for the AI tab, or install them from a folder you already have.", "BEN3 background removal download install remove onnx";
+    AiDevice, Ai, "Device", "AI device", "Run models on the graphics card (WebGPU) or the processor.", "GPU CPU WebGPU backend vulkan direct3d metal auto";
+    ModelsFolder, Ai, "Storage", "Models folder", "Where downloaded models are stored.", "path directory location disk space";
     Mcp, Advanced, "Automation / MCP", "Enable MCP integration", "Optional local automation for media processing and the GUI.", "agent tools AI security trust disable";
     GuiCommand, Advanced, "Automation / MCP", "GUI attachment command", "Connect to the running GUI using its local socket.", "MCP automation agent AI launch";
     HeadlessCommand, Advanced, "Automation / MCP", "Headless launch command", "Run media processing without a GUI.", "MCP automation agent AI launch";

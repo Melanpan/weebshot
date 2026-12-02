@@ -9,12 +9,13 @@ use crate::settings::{Step, StepUnit};
 use crate::sounds::Sound;
 use crate::theme::Theme;
 
-const PAGES: [(OptionsPage, &str); 6] = [
+const PAGES: [(OptionsPage, &str); 7] = [
     (OptionsPage::General, icon::FOLDER),
     (OptionsPage::Playback, icon::PLAY),
     (OptionsPage::Export, icon::EXPORT),
     (OptionsPage::Appearance, icon::PALETTE),
     (OptionsPage::Shortcuts, icon::KEYBOARD),
+    (OptionsPage::Ai, icon::SPARKLE),
     (OptionsPage::Advanced, icon::KEYBOARD),
 ];
 
@@ -201,6 +202,7 @@ impl App {
                                                 OptionsPage::Export => self.export_page(ui),
                                                 OptionsPage::Appearance => self.appearance_page(ui),
                                                 OptionsPage::Shortcuts => self.shortcuts_page(ui),
+                                                OptionsPage::Ai => self.ai_models_page(ui),
                                                 OptionsPage::Advanced => self.mcp_page(ui),
                                             }
                                         }

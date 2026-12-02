@@ -1,6 +1,7 @@
 //! Jobs for the optional AI models, run by the `weebshot-infer` helper.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -15,7 +16,7 @@ use super::{
     ClipJob, Scratch, Step, SubSource, TempFiles, Tool, Tools, anime4k::Frame, publish_frames,
     run_steps, save_image_data, staging_parent,
 };
-use crate::models::ModelSpec;
+use crate::models::{ModelSpec, Task};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Backend {
@@ -107,32 +108,90 @@ impl RangeOutput {
     }
 }
 
-/// The AI tab's choices, saved with the settings.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// The AI settings, saved with the settings: the device for every model, and each model's own
+/// choices, so models never share settings that mean different things to them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
-    /// Catalog id of the model to run.
+    /// Catalog id of the model selected in the AI tab.
     pub model: String,
+    pub backend: Backend,
+    /// By catalog id.
+    pub models: BTreeMap<String, ModelOptions>,
+}
+
+impl Options {
+    /// The saved choices for `spec`, created with its task's defaults on first use.
+    pub fn model_mut(&mut self, spec: &ModelSpec) -> &mut ModelOptions {
+        let options = self
+            .models
+            .entry(spec.id.to_owned())
+            .or_insert_with(|| ModelOptions::new(spec.task));
+        if !options.task.is(spec.task) {
+            *options = ModelOptions::new(spec.task);
+        }
+        options
+    }
+}
+
+/// One model's choices: what to run it on, plus its task's own options.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelOptions {
     pub source: SourceKind,
+    pub range_output: RangeOutput,
+    pub task: TaskOptions,
+}
+
+impl Default for ModelOptions {
+    fn default() -> Self {
+        Self::new(Task::Matte)
+    }
+}
+
+impl ModelOptions {
+    pub fn new(task: Task) -> Self {
+        Self {
+            source: SourceKind::Frame,
+            range_output: RangeOutput::Webm,
+            task: match task {
+                Task::Matte => TaskOptions::Matte(MatteOptions::default()),
+            },
+        }
+    }
+}
+
+/// Options that only make sense for one kind of model.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum TaskOptions {
+    Matte(MatteOptions),
+}
+
+impl TaskOptions {
+    fn is(&self, task: Task) -> bool {
+        match self {
+            Self::Matte(_) => task == Task::Matte,
+        }
+    }
+}
+
+/// Background removal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MatteOptions {
     pub fill: Fill,
     /// The colour offered when switching from transparent to a solid fill.
     pub color: [u8; 3],
     /// Also save the mask as a greyscale PNG next to the result.
     pub mask: bool,
-    pub backend: Backend,
-    pub range_output: RangeOutput,
 }
 
-impl Default for Options {
+impl Default for MatteOptions {
     fn default() -> Self {
         Self {
-            model: crate::models::catalog::BEN3.id.into(),
-            source: SourceKind::Frame,
             fill: Fill::Transparent,
             color: [0, 255, 0],
             mask: false,
-            backend: Backend::Auto,
-            range_output: RangeOutput::Webm,
         }
     }
 }
@@ -285,6 +344,16 @@ impl Job {
             weight: 4.0,
             reports_progress: true,
         }
+    }
+
+    /// Run a single-image job outside the Queue and hand back the result, for previews.
+    /// `id` only names the scratch folder, so it must not clash with a Queue job's.
+    pub fn preview(&self, tools: &Tools, id: u64, cancel: &AtomicBool) -> Result<image::RgbaImage> {
+        if matches!(self.input, Input::Range { .. }) || self.output.is_some() {
+            bail!("A preview is a single image that isn't saved");
+        }
+        self.run(tools, id, cancel, |_, _, _| {})?
+            .context("The model returned no image")
     }
 
     pub(super) fn run(
@@ -574,18 +643,38 @@ mod tests {
 
     #[test]
     fn options_round_trip() {
-        let options = Options {
-            fill: Fill::Color([1, 2, 3]),
-            mask: true,
+        let mut options = Options {
+            model: "ben3".into(),
             backend: Backend::Cpu,
-            source: SourceKind::Stitch,
             ..Default::default()
         };
+        let ben3 = options.model_mut(&crate::models::catalog::BEN3);
+        ben3.source = SourceKind::Stitch;
+        let TaskOptions::Matte(matte) = &mut ben3.task;
+        matte.fill = Fill::Color([1, 2, 3]);
+        matte.mask = true;
         let saved = serde_json::to_string(&options).unwrap();
         assert_eq!(serde_json::from_str::<Options>(&saved).unwrap(), options);
+        // The settings file is RON.
+        let saved = ron::to_string(&options).unwrap();
+        assert_eq!(ron::from_str::<Options>(&saved).unwrap(), options);
         assert_eq!(
             serde_json::from_str::<Options>("{}").unwrap(),
             Options::default()
         );
+        // Settings saved before models had their own choices load with defaults.
+        let old = r#"{"model":"ben3","source":"Range","fill":"Transparent","mask":true}"#;
+        let loaded = serde_json::from_str::<Options>(old).unwrap();
+        assert_eq!(loaded.model, "ben3");
+        assert!(loaded.models.is_empty());
+    }
+
+    #[test]
+    fn models_keep_their_own_choices() {
+        let mut options = Options::default();
+        options.model_mut(&crate::models::catalog::BEN3).source = SourceKind::Range;
+        let fresh = options.model_mut(&crate::models::catalog::BEN3);
+        assert_eq!(fresh.source, SourceKind::Range);
+        assert_eq!(options.models.len(), 1);
     }
 }
