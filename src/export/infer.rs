@@ -219,9 +219,86 @@ pub struct Job {
     pub input: Input,
     pub fill: Fill,
     pub mask: bool,
+    /// Save a layered PSD instead of a PNG: the untouched source with the model's matte as its
+    /// layer mask. Single images only.
+    pub psd: bool,
     pub backend: Backend,
-    /// A PNG to write, or `None` to hand the result back for the clipboard.
+    /// A PNG (or PSD) to write, or `None` to hand the result back for the clipboard.
     pub output: Option<PathBuf>,
+}
+
+/// Layer pixels the PSD encoder may hold: it keeps about 33 bytes per pixel in memory.
+const PSD_PIXELS: u64 = 64_000_000;
+
+/// A layered PSD of a cutout: the untouched `source` as a layer whose layer mask is the matte,
+/// over a solid background layer when the fill is a colour. The merged image is the flat
+/// `result`, for viewers that ignore layers.
+fn matte_psd(source: &Path, result: &Path, mask: &Path, fill: Fill) -> Result<Vec<u8>> {
+    use ag_psd::{
+        PixelData,
+        psd::{Layer, LayerAdditionalInfo, LayerMaskData, Psd, WriteOptions},
+    };
+
+    let source = image::open(source)?.into_rgba8();
+    let (width, height) = source.dimensions();
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > PSD_PIXELS {
+        bail!(
+            "The image is too large for PSD export ({} megapixels; the limit is {})",
+            pixels / 1_000_000,
+            PSD_PIXELS / 1_000_000
+        );
+    }
+    let mask = image::open(mask)?.into_luma8();
+    let merged = image::open(result)?.into_rgba8();
+    if mask.dimensions() != (width, height) || merged.dimensions() != (width, height) {
+        bail!("The model's mask doesn't match the image");
+    }
+    let data = |data: Vec<u8>| {
+        Some(PixelData {
+            width,
+            height,
+            data,
+        })
+    };
+    let layer = |name: &str, pixels: Vec<u8>| Layer {
+        left: Some(0.0),
+        top: Some(0.0),
+        image_data: data(pixels),
+        additional_info: LayerAdditionalInfo {
+            name: Some(name.into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // Bottom to top.
+    let mut layers = Vec::new();
+    if let Fill::Color([r, g, b]) = fill {
+        layers.push(layer("Background", [r, g, b, 255].repeat(pixels as usize)));
+    }
+    let mut cutout = layer("Cutout", source.into_raw());
+    cutout.additional_info.mask = Some(LayerMaskData {
+        left: Some(0.0),
+        top: Some(0.0),
+        default_color: Some(0.0),
+        image_data: data(mask.as_raw().iter().flat_map(|&v| [v, v, v, 255]).collect()),
+        ..Default::default()
+    });
+    layers.push(cutout);
+    let document = Psd {
+        width: f64::from(width),
+        height: f64::from(height),
+        image_data: data(merged.into_raw()),
+        children: Some(layers),
+        ..Default::default()
+    };
+    Ok(ag_psd::write_psd(
+        &document,
+        &WriteOptions {
+            no_background: Some(true),
+            ..Default::default()
+        },
+    ))
 }
 
 /// `shot.png` → `shot_mask.png`; a frames folder `clip` → `clip_mask`.
@@ -369,7 +446,8 @@ impl Job {
         }
         let scratch = Scratch::new(&std::env::temp_dir(), id)?;
         let result = scratch.path.join("result.png");
-        let mask = (self.mask && self.output.is_some()).then(|| scratch.path.join("mask.png"));
+        let wants_mask = (self.mask || self.psd) && self.output.is_some();
+        let mask = wants_mask.then(|| scratch.path.join("mask.png"));
         let mut steps = Vec::new();
         let input = match &self.input {
             Input::Range { .. } => unreachable!(),
@@ -405,6 +483,19 @@ impl Job {
             }
             return Ok(Some(image));
         };
+        if self.psd {
+            let mask = mask.as_deref().context("A PSD needs the model's mask")?;
+            if destination.exists() {
+                bail!("Output already exists: {}", destination.display());
+            }
+            report(1.0, None, "Writing PSD");
+            let psd = matte_psd(&input, &result, mask, self.fill)?;
+            if cancel.load(Ordering::Relaxed) {
+                bail!("cancelled");
+            }
+            save_image_data(&psd, destination, &self.source_video, id, cancel)?;
+            return Ok(None);
+        }
         for path in [
             Some(destination.clone()),
             mask.as_ref().map(|_| mask_path(destination)),
@@ -568,6 +659,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn psd_keeps_the_source_with_the_matte_as_layer_mask() {
+        let dir = std::env::temp_dir().join(format!("weebshot-psd-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name);
+        let source = image::RgbaImage::from_fn(4, 2, |x, _| image::Rgba([x as u8 * 50, 7, 9, 255]));
+        let mask =
+            image::GrayImage::from_fn(4, 2, |x, _| image::Luma([if x < 2 { 255 } else { 0 }]));
+        let merged = image::RgbaImage::from_fn(4, 2, |x, _| {
+            image::Rgba([x as u8 * 50, 7, 9, if x < 2 { 255 } else { 0 }])
+        });
+        source.save(path("source.png")).unwrap();
+        mask.save(path("mask.png")).unwrap();
+        merged.save(path("result.png")).unwrap();
+
+        let read = |fill| {
+            let bytes = matte_psd(
+                &path("source.png"),
+                &path("result.png"),
+                &path("mask.png"),
+                fill,
+            )
+            .unwrap();
+            ag_psd::read_psd(
+                &bytes,
+                &ag_psd::psd::ReadOptions {
+                    use_image_data: Some(true),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let psd = read(Fill::Transparent);
+        assert_eq!(psd.image_data.unwrap().data, merged.into_raw());
+        let layers = psd.children.unwrap();
+        assert_eq!(layers.len(), 1);
+        let cutout = &layers[0];
+        assert_eq!(cutout.additional_info.name.as_deref(), Some("Cutout"));
+        // Every source pixel survives; the matte only hides them.
+        assert_eq!(cutout.image_data.as_ref().unwrap().data, *source.as_raw());
+        let layer_mask = cutout.additional_info.mask.as_ref().unwrap();
+        let grey: Vec<u8> = layer_mask
+            .image_data
+            .as_ref()
+            .unwrap()
+            .data
+            .iter()
+            .step_by(4)
+            .copied()
+            .collect();
+        assert_eq!(grey, *mask.as_raw());
+
+        let layers = read(Fill::Color([0, 255, 0])).children.unwrap();
+        let names: Vec<_> = layers
+            .iter()
+            .map(|l| l.additional_info.name.clone().unwrap())
+            .collect();
+        assert_eq!(names, ["Background", "Cutout"]);
+        assert_eq!(
+            &layers[0].image_data.as_ref().unwrap().data[..4],
+            &[0, 255, 0, 255]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn helper_arguments() {
         let job = Job {
             spec: &crate::models::catalog::BEN3,
@@ -576,6 +732,7 @@ mod tests {
             input: Input::Frame(Frame::Captured(Arc::from(&[][..]))),
             fill: Fill::Color([0, 255, 16]),
             mask: true,
+            psd: false,
             backend: Backend::Gpu,
             output: Some("/out/a.png".into()),
         };

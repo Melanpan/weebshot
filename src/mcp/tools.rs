@@ -154,13 +154,13 @@ fn specs() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ),
         (
             "models_list",
-            "List the optional AI models weebshot knows, with their task and whether they are installed. Models are installed from the GUI's AI tab (downloads of hundreds of MB are never started by automation).",
+            "List the optional AI models weebshot knows, with their task and whether they are installed. Models are installed in the GUI under Options → AI models (downloads of hundreds of MB are never started by automation).",
             json!({}),
             vec![],
         ),
         (
             "ai_run",
-            "Queue an installed AI model (models_list); BEN3 removes the background. source=frame (default): the frame at seconds/frame or the cursor, output .png. source=image: any local image_path, output .png. source=range: In/Out markers or in_seconds/out_seconds; range_format webm (VP9 with alpha and the source audio), apng (.png), gif, or frames (numbered PNGs in a new folder named output; sampling follows settings.frames). fill is \"transparent\" (default) or #rrggbb. Subtitles are never burned in. backend auto tries the GPU (WebGPU) then the CPU; expect about a second per frame on a GPU and several on a CPU.",
+            "Queue an installed AI model (models_list); BEN3 removes the background. source=frame (default): the frame at seconds/frame or the cursor, output .png, or .psd for a layered PSD (the untouched frame with the matte as its layer mask, over a solid background layer when fill is a colour). source=image: any local image_path, output .png or .psd. source=range: In/Out markers or in_seconds/out_seconds; range_format webm (VP9 with alpha and the source audio), apng (.png), gif, or frames (numbered PNGs in a new folder named output; sampling follows settings.frames). fill is \"transparent\" (default) or #rrggbb. Subtitles are never burned in. backend auto tries the GPU (WebGPU) then the CPU; expect about a second per frame on a GPU and several on a CPU.",
             json!({"output":string,"base_directory":string,"model":string,"source":{"enum":["frame","image","range"]},"seconds":number,"frame":integer,"image_path":string,"in_seconds":number,"out_seconds":number,"range_format":{"enum":["webm","apng","gif","frames"]},"fill":string,"backend":{"enum":["auto","gpu","cpu"]},"crop":crop_schema()}),
             vec!["output"],
         ),

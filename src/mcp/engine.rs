@@ -1073,7 +1073,7 @@ impl Engine {
         let root = store::root(self.settings.models_dir.as_deref());
         ensure!(
             store::status(&root, spec) == store::Status::Installed,
-            "{} is not installed; install it in the GUI's AI tab",
+            "{} is not installed; install it in the GUI (Options → AI models)",
             spec.name
         );
         let fill = match a["fill"].as_str() {
@@ -1099,10 +1099,14 @@ impl Engine {
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase);
         let png = ext.as_deref() == Some("png");
+        let psd = ext.as_deref() == Some("psd");
         let source = a["source"].as_str().unwrap_or("frame");
         let (input, video, folder, image) = match source {
             "frame" | "image" => {
-                ensure!(png, "Output must be a .png file");
+                ensure!(
+                    png || psd,
+                    "Output must be a .png file, or .psd for a layered PSD"
+                );
                 if source == "image" {
                     let path = input_path(
                         a["image_path"]
@@ -1212,6 +1216,7 @@ impl Engine {
             input,
             fill,
             mask: false,
+            psd,
             backend,
             output: Some(staged),
         };

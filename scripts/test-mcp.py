@@ -146,6 +146,11 @@ def ai_models(client, directory):
     client.wait_job(client.tool("ai_run", {"output": str(solid), "source": "image",
                     "image_path": str(cutout), "fill": "#00ff00"}), timeout=120)
     assert solid.read_bytes()[25] == 2, "expected an RGB PNG"
+    psd = directory/"cutout.psd"
+    client.wait_job(client.tool("ai_run", {"output": str(psd), "frame": 8, "fill": "#00ff00"}),
+                    timeout=120)
+    assert psd.read_bytes()[:4] == b"8BPS", "expected a PSD"
+    client.tool("ai_run", {"output": str(directory/"r.psd"), "source": "range"}, error=True)
     webm = directory/"cutout.webm"
     client.wait_job(client.tool("ai_run", {"output": str(webm), "source": "range",
                     "in_seconds": 0, "out_seconds": 0.5}), timeout=300)

@@ -35,6 +35,17 @@ use crate::{
     util::{expand_template, human_size},
 };
 
+/// What a run makes of its result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum AiOutput {
+    /// A PNG (or a range's video / frames) in the output folder.
+    Save,
+    /// The result on the clipboard.
+    Copy,
+    /// A layered PSD: the source with the matte as its layer mask.
+    Psd,
+}
+
 /// What `weebshot-infer probe` reported, or why it couldn't run.
 type Probe = Result<Helper, String>;
 
@@ -526,6 +537,23 @@ impl App {
                 self.pending.push(Action::AiPreview);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let shortcut = self.settings.keymap.text(Action::AiPsd);
+                if spec.task == Task::Matte
+                    && ui
+                        .add_enabled(
+                            can_copy,
+                            egui::Button::new(format!("{} PSD", icon::LAYERS))
+                                .min_size(vec2(0.0, 28.0)),
+                        )
+                        .on_hover_text(format!(
+                            "Save a layered PSD: the untouched image with the mask as its layer \
+                             mask, so edges can be fixed by painting the mask ({shortcut})"
+                        ))
+                        .on_disabled_hover_text("PSD export is for a single frame or a stitch")
+                        .clicked()
+                {
+                    self.pending.push(Action::AiPsd);
+                }
                 let shortcut = self.settings.keymap.text(Action::AiCopy);
                 if ui
                     .add_enabled(
@@ -748,6 +776,7 @@ impl App {
             // Drawn by the viewer instead, so background changes need no new run.
             fill: Fill::Transparent,
             mask: false,
+            psd: false,
             backend,
             output: None,
         };
@@ -819,9 +848,11 @@ impl App {
         }
     }
 
-    /// Queue the selected model on its selected source; `copy` puts the result on the
-    /// clipboard instead of saving it.
-    pub(super) fn run_ai(&mut self, copy: bool) {
+    /// Queue the selected model on its selected source.
+    pub(super) fn run_ai(&mut self, mode: AiOutput) {
+        let copy = mode == AiOutput::Copy;
+        let psd = mode == AiOutput::Psd;
+        let ext = if psd { "psd" } else { "png" };
         let Some(spec) = crate::models::catalog::get(&self.settings.ai.model) else {
             return self.error("Choose a model in the AI tab");
         };
@@ -846,14 +877,17 @@ impl App {
                     Err(e) => return self.error(e),
                 };
                 let base = expand_template(&self.settings.shot_template, &self.template_vars(&[]));
-                let output = (!copy)
-                    .then(|| self.available_output(&dir, &format!("{base}_{suffix}"), "png"));
+                let output =
+                    (!copy).then(|| self.available_output(&dir, &format!("{base}_{suffix}"), ext));
                 (Input::Frame(frame), video, output)
             }
             SourceKind::Range => {
                 if copy {
                     return self
                         .error("Ranges are saved to a file or folder; they can't be copied");
+                }
+                if psd {
+                    return self.error("PSD export is for a single frame or a stitch");
                 }
                 let Some(dir) = self.out_dir() else {
                     return self.error("Open a video first");
@@ -886,8 +920,8 @@ impl App {
                 let Some((artifact, video, dir, base)) = self.stitch_for_ai() else {
                     return self.error("Finish a stitch first");
                 };
-                let output = (!copy)
-                    .then(|| self.available_output(&dir, &format!("{base}_{suffix}"), "png"));
+                let output =
+                    (!copy).then(|| self.available_output(&dir, &format!("{base}_{suffix}"), ext));
                 (Input::Image(artifact), video, output)
             }
         };
@@ -901,8 +935,10 @@ impl App {
             input,
             fill,
             mask: mask
+                && !psd
                 && (options.source != SourceKind::Range
                     || options.range_output == RangeOutput::Frames),
+            psd,
             backend,
             output,
         }));

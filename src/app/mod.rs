@@ -1368,8 +1368,9 @@ impl App {
             Action::CopyClip => self.export_clip(true),
             Action::CopyScreenshot => self.copy_screenshot(ctx),
             Action::CopyStitch => self.copy_stitch(ctx),
-            Action::AiRun => self.run_ai(false),
-            Action::AiCopy => self.run_ai(true),
+            Action::AiRun => self.run_ai(ai::AiOutput::Save),
+            Action::AiCopy => self.run_ai(ai::AiOutput::Copy),
+            Action::AiPsd => self.run_ai(ai::AiOutput::Psd),
             Action::AiPreview => self.toggle_ai_preview(ctx),
             Action::ExportSubtitles => self.export_subtitles(),
             Action::ToggleDock => {

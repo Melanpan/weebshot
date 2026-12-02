@@ -61,6 +61,7 @@ Default bindings. Every one can be changed in *Options → Shortcuts*; the help 
 | Run AI model (AI tab) | `B` |
 | Run AI model and copy the result | `Shift+B` |
 | Preview AI model on the current frame | `Ctrl+B` |
+| Run AI model and save a layered PSD | `Alt+B` |
 | Save subtitles as… | `Alt+S` |
 
 ### General

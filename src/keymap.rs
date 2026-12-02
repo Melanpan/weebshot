@@ -48,6 +48,7 @@ pub enum Action {
     AiRun,
     AiCopy,
     AiPreview,
+    AiPsd,
     ExportSubtitles,
     ToggleDock,
     Fullscreen,
@@ -60,7 +61,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 50] = [
         Self::Open,
         Self::Close,
         Self::LoadSubtitle,
@@ -101,6 +102,7 @@ impl Action {
         Self::AiRun,
         Self::AiCopy,
         Self::AiPreview,
+        Self::AiPsd,
         Self::ExportSubtitles,
         Self::ToggleDock,
         Self::Fullscreen,
@@ -154,6 +156,7 @@ impl Action {
             Self::AiRun => "Run AI model (AI tab)",
             Self::AiCopy => "Run AI model and copy the result",
             Self::AiPreview => "Preview AI model on the current frame",
+            Self::AiPsd => "Run AI model and save a layered PSD",
             Self::ExportSubtitles => "Save subtitles as…",
             Self::ToggleDock => "Switch Capture / Queue",
             Self::Fullscreen => "Fullscreen",
@@ -180,7 +183,7 @@ impl Action {
             | GoToOut | PlayFromIn | PlayToOut | ToggleLoop => "Marking",
             AutoStitch | StitchSelection | Screenshot | ScreenshotClean | ExportClip
             | CopyScreenshot | CopyClip | CopyStitch | ExportSubtitles | AiRun | AiCopy
-            | AiPreview => "Export",
+            | AiPreview | AiPsd => "Export",
             ZoomIn | ZoomOut | ZoomFit => "Timeline",
         }
     }
@@ -334,6 +337,7 @@ pub fn default_binding(action: Action) -> Option<Binding> {
         AiRun => Binding::key(Key::B),
         AiCopy => Binding::shift(Key::B),
         AiPreview => Binding::ctrl(Key::B),
+        AiPsd => Binding::alt(Key::B),
         ExportSubtitles => Binding::alt(Key::S),
         ToggleDock => Binding::ctrl(Key::J),
         Fullscreen => Binding::key(Key::F11),

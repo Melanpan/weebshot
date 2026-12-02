@@ -60,6 +60,15 @@ Click **Preview** again or **×** to close it.
 Results are saved to the output folder with `_cutout` added to the usual name. **Also save the
 mask** adds a greyscale `_mask.png` that you can use as a matte in other programs.
 
+### Layered PSD
+
+**PSD** ([Alt+B](key:AiPsd)) saves a `_cutout.psd` instead, for a single frame or a stitch. It
+holds the untouched image as a layer named *Cutout*, with the model's mask as its **layer mask**,
+so you can fix the edges in Photoshop, Krita, GIMP or Photopea by painting on the mask. No pixels
+are thrown away: disable the mask to get the original frame back. With a **Colour** background,
+a *Background* layer of that colour sits underneath. Programs that ignore layers show the same
+result as the PNG.
+
 Subtitles are never burned into AI results: the model works on the clean frame.
 
 ### Ranges
