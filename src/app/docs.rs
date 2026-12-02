@@ -94,7 +94,7 @@ pub fn render(src: &str, keymap: &Keymap) -> String {
         } else if let Some(image) = target.strip_prefix("images/") {
             // `![alt](images/x.jpg)`: keep the `!`/alt, point at the bundled bytes.
             format!("[{text}](bytes://docs/images/{image})")
-        } else if target.ends_with(".md") {
+        } else if target.ends_with(".md") && !target.contains("://") {
             // Other pages are in the sidebar.
             format!("**{text}**")
         } else {
@@ -291,7 +291,7 @@ mod tests {
         ];
         for (title, src) in PAGES {
             for (_, _, _, target) in links(src) {
-                if target.ends_with(".md") {
+                if target.ends_with(".md") && !target.contains("://") {
                     assert!(files.contains(&target), "{title}: broken link to {target}");
                 }
                 if let Some(image) = target.strip_prefix("images/") {

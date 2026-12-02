@@ -22,8 +22,10 @@ Ubuntu and Homebrew respectively, under their own licenses. Source code for all 
 available from the linked projects.
 
 AI models are not bundled. They are downloaded on request from the AI tab under their own licenses,
-which the tab shows (BEN3: MIT, <https://huggingface.co/PramaLLC/BEN3>; its encoder is fine-tuned
-from Meta's DINOv3).
+which the tab shows. BEN3 (<https://huggingface.co/PramaLLC/BEN3>) is fine-tuned from Meta's
+DINOv3, so its weights are under the
+[DINOv3 License](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md); the BEN3 code is
+MIT.
 
 ## Rust crates
 

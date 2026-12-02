@@ -50,8 +50,10 @@ pub const BEN3: ModelSpec = ModelSpec {
     name: "BEN3",
     summary: "Background Erase Network by Prama LLC. Cuts the subject out of a frame.",
     task: Task::Matte,
-    license: "MIT (encoder fine-tuned from Meta DINOv3)",
+    license: "DINOv3 License (weights; BEN3 code is MIT)",
     homepage: "https://huggingface.co/PramaLLC/BEN3",
+    // The weights are a derivative of Meta DINOv3 (1.b.i): redistributed copies must carry the
+    // DINOv3 License, so host it next to the model files.
     model: "ben3.onnx",
     input_name: "image",
     input_size: 1024,

@@ -1,5 +1,5 @@
 # Builds a release and collects everything a Windows user needs into dist/weebshot:
-# weebshot.exe, libmpv-2.dll, ffmpeg.exe, gifsicle.exe, the Anime4K helper and licenses.
+# weebshot.exe, libmpv-2.dll, ffmpeg.exe, gifsicle.exe, the Anime4K and AI helpers and licenses.
 # Then zips it to dist/weebshot-windows-x64.zip.
 #
 # The pinned FFmpeg shared SDK supplies helper libraries. FFMPEG / GIFSICLE may point at
@@ -53,6 +53,14 @@ try {
     Copy-Item "$helperStage\licenses" $Dist -Recurse -Force
     & "$Dist\weebshot-anime4k.exe" probe cpu
     if ($LASTEXITCODE -ne 0) { throw 'Packaged Anime4K helper probe failed' }
+
+    # The AI model helper: ONNX Runtime is linked in; Dawn (WebGPU) and its DirectX shader
+    # compiler ship as DLLs next to it.
+    cargo build --locked --release --manifest-path native/infer/Cargo.toml --target-dir target/infer
+    if ($LASTEXITCODE -ne 0) { throw 'AI helper build failed' }
+    Copy-Item target\infer\release\weebshot-infer.exe, target\infer\release\*.dll $Dist -Force
+    & "$Dist\weebshot-infer.exe" probe
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged AI helper probe failed' }
 
     # gifsicle (GPLv2, build by eternallybored.org)
     if ($env:GIFSICLE) {

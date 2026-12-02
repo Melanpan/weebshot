@@ -15,6 +15,10 @@ After downloading, weebshot checks every file against its known checksum before 
 If you already have the model files, for example on a machine without internet access, use
 **From folder…** and pick the folder that contains them.
 
+Each model has its own licence, linked from the tab. BEN3 is fine-tuned from Meta's DINOv3, so its
+weights come under the [DINOv3 License](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md).
+It allows personal and commercial use but restricts some uses, such as military applications.
+
 Models are stored per user:
 
 | System | Folder |
