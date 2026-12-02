@@ -12,6 +12,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 cargo build --locked --release
+# The AI model helper: ONNX Runtime is linked in, Dawn (WebGPU) ships as libwebgpu_dawn.so.
+cargo build --locked --release --manifest-path native/infer/Cargo.toml --target-dir target/infer
 
 dist="$root/dist"
 appdir="$dist/AppDir"
@@ -50,6 +52,7 @@ export LDAI_OUTPUT="$dist/weebshot-x86_64.AppImage"
     --executable "$(command -v ffprobe)" \
     --executable "$(command -v gifsicle)" \
     --executable "$helper_stage/bin/weebshot-anime4k" \
+    --executable "$root/target/infer/release/weebshot-infer" \
     --library "$(find_lib libOpenCL.so.1)" \
     --library "$(find_lib libxkbcommon.so.0)" \
     --library "$(find_lib libxkbcommon-x11.so.0)" \
@@ -70,6 +73,7 @@ trap 'rm -rf "$probe_dir"' EXIT
     "$LDAI_OUTPUT" --appimage-extract >/dev/null
     export LD_LIBRARY_PATH="$probe_dir/squashfs-root/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     ./squashfs-root/usr/bin/weebshot-anime4k probe cpu
+    ./squashfs-root/usr/bin/weebshot-infer probe
 )
 
 echo "Packaged $LDAI_OUTPUT"

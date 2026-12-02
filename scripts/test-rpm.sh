@@ -28,6 +28,7 @@ runtime=/usr/lib64/weebshot/usr/bin
 test -f /usr/share/applications/weebshot.desktop
 test -f /usr/share/icons/hicolor/256x256/apps/weebshot.png
 "${user[@]}" "$runtime/weebshot-anime4k" probe cpu
+"${user[@]}" "$runtime/weebshot-infer" probe
 "${user[@]}" "$runtime/gifsicle" --version
 "${user[@]}" "$runtime/ffmpeg" -hide_banner -encoders > "$work/encoders.txt" 2>/dev/null
 grep -Fq libx264 "$work/encoders.txt"

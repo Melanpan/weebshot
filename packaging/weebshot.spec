@@ -46,6 +46,7 @@ find %{buildroot}%{_libdir}/weebshot -type f -exec chmod 0644 {} +
 chmod 0755 %{buildroot}%{_libdir}/weebshot/AppRun \
     %{buildroot}%{_libdir}/weebshot/usr/bin/weebshot \
     %{buildroot}%{_libdir}/weebshot/usr/bin/weebshot-anime4k \
+    %{buildroot}%{_libdir}/weebshot/usr/bin/weebshot-infer \
     %{buildroot}%{_libdir}/weebshot/usr/bin/ffmpeg \
     %{buildroot}%{_libdir}/weebshot/usr/bin/ffprobe \
     %{buildroot}%{_libdir}/weebshot/usr/bin/gifsicle

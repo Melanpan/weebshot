@@ -13,11 +13,17 @@ Release packages also contain or use the following.
 | **stb**, **ruapu**, **half** | MIT | <https://github.com/nothings/stb> · <https://github.com/nihui/ruapu> · <https://half.sourceforge.net> |
 | **OpenCL headers and Windows ICD loader** | Apache-2.0 | <https://github.com/KhronosGroup/OpenCL-SDK> |
 | **Linux OpenCL ICD loader (ocl-icd)** | BSD-2-Clause | <https://github.com/OCL-dev/ocl-icd> |
+| **ONNX Runtime** (in `weebshot-infer`, via the `ort` crate's builds) | MIT | <https://github.com/microsoft/onnxruntime> · <https://ort.pyke.io> |
+| **Dawn** (WebGPU, `libwebgpu_dawn`) | BSD-3-Clause | <https://dawn.googlesource.com/dawn> |
 | **gifsicle** | GPL-2.0 | <https://www.lcdf.org/gifsicle/> · Windows builds: <https://eternallybored.org/misc/gifsicle/> |
 
 The Linux AppImage and macOS app also contain the shared libraries these depend on, as shipped by
 Ubuntu and Homebrew respectively, under their own licenses. Source code for all of the above is
 available from the linked projects.
+
+AI models are not bundled. They are downloaded on request from the AI tab under their own licenses,
+which the tab shows (BEN3: MIT, <https://huggingface.co/PramaLLC/BEN3>; its encoder is fine-tuned
+from Meta's DINOv3).
 
 ## Rust crates
 

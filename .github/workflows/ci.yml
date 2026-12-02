@@ -49,3 +49,18 @@ jobs:
 
       - name: Test GUI MCP attachment
         run: cargo test --test mcp -- --include-ignored --nocapture
+
+  infer-helper:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/infer -> ../../target/infer
+      - run: cargo fmt --check --manifest-path native/infer/Cargo.toml
+      - run: cargo clippy --locked --manifest-path native/infer/Cargo.toml --target-dir target/infer --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path native/infer/Cargo.toml --target-dir target/infer
+      - run: target/infer/debug/weebshot-infer probe

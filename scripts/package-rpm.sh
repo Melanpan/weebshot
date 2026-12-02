@@ -28,7 +28,7 @@ trap 'rm -rf "$work"' EXIT
 chmod +x "$appimage"
 (cd "$work" && "$appimage" --appimage-extract >/dev/null)
 appdir="$work/squashfs-root"
-for file in AppRun usr/bin/weebshot usr/bin/weebshot-anime4k usr/bin/ffmpeg usr/bin/gifsicle; do
+for file in AppRun usr/bin/weebshot usr/bin/weebshot-anime4k usr/bin/weebshot-infer usr/bin/ffmpeg usr/bin/gifsicle; do
     [[ -x "$appdir/$file" ]] || { echo "Missing release payload: $file" >&2; exit 1; }
 done
 desktop-file-validate "$appdir/weebshot.desktop"
