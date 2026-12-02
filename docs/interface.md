@@ -84,8 +84,10 @@ See [Auto Stitch](stitching.md) for the complete workflow.
 
 ## AI
 
-Install optional models and run them on the current frame, the In→Out range or the last
-stitch, for example to remove the background. See [AI tools](ai.md).
+Run optional models on the current frame, the In→Out range or the last stitch, for example to
+remove the background. Each installed model has its own settings, and **Preview** shows the
+result on the paused frame before you save anything. Models are installed in
+*Options → AI models*. See [AI tools](ai.md).
 
 ## Queue
 

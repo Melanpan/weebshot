@@ -82,12 +82,20 @@ discovery; clear them to search around the playhead.
 
 ![Auto Stitch preview with four selected frames from an upward camera pan and the reconstructed image](docs/images/auto-stitch.jpg)
 
-### AI tools
+### Background removal (optional)
 
-Optional, installable models that run locally. **BEN3** removes the background from the current
-frame, an In→Out range (WebM with transparency, APNG, GIF or PNG frames) or a stitch result.
-The model (about 415 MB) is downloaded from the **AI** tab when you want it. See
-[AI tools](docs/ai.md).
+Cut a character out of a frame with [BEN3](https://huggingface.co/PramaLLC/BEN3), a
+background-removal model. It's off until you install it (a 415 MB download, in
+*Options → AI models*) and then runs offline on your own machine, on the GPU if it has a usable
+one.
+
+- Works on the current frame, an In→Out range (WebM with transparency, APNG, GIF or PNG frames)
+  or a stitch result, with a transparent or solid-colour background.
+- **Preview** (`Ctrl+B`) shows the result on the paused frame before you save anything.
+- **PSD** (`Alt+B`) saves the untouched frame with the mask as a layer mask, so you can clean up
+  the edges by hand.
+
+See [AI tools](docs/ai.md).
 
 ### Clips
 
@@ -198,8 +206,10 @@ Weebshot is free software under the [GNU General Public License v3.0 or later](L
 
 It's built on the shoulders of [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org),
 [gifsicle](https://www.lcdf.org/gifsicle/), [egui](https://github.com/emilk/egui) and
-[Phosphor icons](https://phosphoricons.com); the release packages include mpv, FFmpeg, gifsicle and Anime4KCPP
-under their own licenses — see [THIRD-PARTY.md](THIRD-PARTY.md).
+[Phosphor icons](https://phosphoricons.com); the release packages include mpv, FFmpeg, gifsicle, Anime4KCPP,
+ONNX Runtime and Dawn under their own licenses — see [THIRD-PARTY.md](THIRD-PARTY.md). Optional
+models are downloaded separately under their own licenses (BEN3's weights: the
+[DINOv3 License](https://github.com/facebookresearch/dinov3/blob/main/LICENSE.md)).
 
 ### Optional automation
 

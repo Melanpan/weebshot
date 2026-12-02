@@ -3,7 +3,7 @@ name = "weebshot-infer"
 version = "0.1.0"
 edition = "2024"
 description = "ONNX Runtime helper that runs weebshot's optional AI models"
-license = "MIT"
+license = "GPL-3.0-or-later"
 publish = false
 
 # Its own workspace and lockfile: ONNX Runtime stays out of the main weebshot build.

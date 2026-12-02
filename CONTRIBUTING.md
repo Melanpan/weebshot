@@ -153,6 +153,27 @@ Source launches through Cargo find the helper in `target/infer/release`. Keep
 `WEEBSHOT_INFER_VERBOSE=1` prints ONNX Runtime's log, including which nodes ran on which
 backend.
 
+On Windows the prebuilt ONNX Runtime needs the MSVC toolset from Visual Studio 2026 (Build Tools
+18.x); VS 2022 fails to link with unresolved `__std_*` symbols. GitHub's `windows-latest` image
+has it.
+
+For testing without the public download, `WEEBSHOT_MODELS_URL` points the installer at another
+base URL (it fetches `<base>/<file name>`), and **From folder…** installs from local files.
+`WEEBSHOT_TEST_MODELS=<models folder>` makes `scripts/test-mcp.py` run `ai_run` against a real
+install.
+
+### Adding a model
+
+Models are listed in `src/models/catalog.rs`. A model for an existing task (today only `matte`,
+background removal) is one `ModelSpec`: its ONNX file names, sizes and SHA-256s, input/output
+names and input size. Publish the files as assets of the `models` pre-release on GitHub, with
+the model's license and a note in its `NOTICE.md`, and add it to `THIRD-PARTY.md`.
+
+A new kind of model also needs a `Task` variant in the catalog and in `native/infer` (its pre-
+and post-processing), a `TaskOptions` variant with its saved options in `src/export/infer.rs`,
+and its controls in `src/app/ai.rs`. Each model's options are saved separately, so a new task
+never reuses another's settings.
+
 ## Building the Fedora RPM
 
 Build the Linux AppImage first, then run:
