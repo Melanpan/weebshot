@@ -6,6 +6,8 @@ downloaded once and then work offline.
 The first model is **BEN3** (Background Erase Network), which cuts the subject out of a frame
 and gives it a transparent background.
 
+![The original frame on the left, the cutout on the right](images/ai-before-after.jpg)
+
 ## Installing a model
 
 Models are large, so weebshot doesn't ship them. Install them in *Options → AI models* (or click

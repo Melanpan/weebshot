@@ -97,6 +97,8 @@ one.
 
 See [AI tools](docs/ai.md).
 
+![A frame split down the middle: the original on the left, the BEN3 cutout on a transparent background on the right](docs/images/ai-before-after.jpg)
+
 ### Clips
 
 - WebM (VP9/Opus), MP4 (H.264/AAC), MKV, GIF, animated WebP.
