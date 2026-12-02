@@ -121,6 +121,8 @@ struct UiState {
     /// Action waiting for a key press in Options → Shortcuts.
     capturing: Option<Action>,
     capture_mode: sidebar::CaptureMode,
+    /// egui delivered this Ctrl+V's clipboard contents when the key went down.
+    paste_handled: bool,
     /// Where the side panel was drawn last frame (for cropping docs screenshots).
     side_rect: egui::Rect,
     /// Running GPU encoder detection, and its last results.
@@ -320,6 +322,7 @@ impl App {
                 show_update: false,
                 capturing: None,
                 capture_mode: Default::default(),
+                paste_handled: false,
                 side_rect: egui::Rect::NOTHING,
                 gif_section_open: None,
                 hw_probe: None,

@@ -109,14 +109,31 @@ fn percent_decode(s: &str) -> Option<String> {
 impl App {
     /// Ctrl+V on the editor (not in a text field): open the pasted picture, or the video or
     /// image whose file was copied.
+    ///
+    /// egui turns Ctrl+V into a paste event with the clipboard's text, or its image only when
+    /// there's no text. On Wayland the text lookup can come back empty for a picture, and then
+    /// no event arrives at all; the key's release still does, so read the clipboard ourselves.
     pub(super) fn handle_paste(&mut self, ctx: &egui::Context) {
-        let pasted = ctx.input(|i| {
-            i.events.iter().rev().find_map(|event| match event {
+        let (pasted, released) = ctx.input(|i| {
+            let pasted = i.events.iter().rev().find_map(|event| match event {
                 egui::Event::PasteImage(image) => Some(Err(image.clone())),
                 egui::Event::Paste(text) => Some(Ok(text.clone())),
                 _ => None,
-            })
+            });
+            let released = i.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: egui::Key::V,
+                        pressed: false,
+                        modifiers,
+                        ..
+                    } if modifiers.command
+                )
+            });
+            (pasted, released)
         });
+        let got_event = pasted.is_some();
         match pasted {
             Some(Err(image)) => {
                 let rgba = image
@@ -126,17 +143,29 @@ impl App {
                     .collect();
                 self.open_pasted_image(image.size[0] as u32, image.size[1] as u32, rgba);
             }
-            Some(Ok(text)) => {
-                if let Some(path) = pasted_path(&text) {
-                    self.open(&path);
-                }
-            }
+            // Text that isn't a file: a picture may still be offered next to it (browsers put
+            // a link or HTML beside a copied image).
+            Some(Ok(text)) => match pasted_path(&text) {
+                Some(path) => self.open(&path),
+                None => self.paste_clipboard(false),
+            },
             None => {}
+        }
+        if got_event {
+            self.ui.paste_handled = true;
+        }
+        if released && !std::mem::take(&mut self.ui.paste_handled) && !got_event {
+            self.paste_clipboard(false);
         }
     }
 
     /// File → Paste: the clipboard's picture, or the file copied in a file manager.
     pub(super) fn paste(&mut self) {
+        self.paste_clipboard(true);
+    }
+
+    /// Open what's on the clipboard. `report_empty`: say so when there's nothing usable.
+    fn paste_clipboard(&mut self, report_empty: bool) {
         let clipboard = match self.clipboard.backend() {
             Ok(clipboard) => clipboard,
             Err(error) => return self.error(format!("Could not read the clipboard: {error}")),
@@ -155,7 +184,9 @@ impl App {
         {
             return self.open(&path);
         }
-        self.error("The clipboard has no picture or video file");
+        if report_empty {
+            self.error("The clipboard has no picture or video file");
+        }
     }
 
     fn open_pasted_image(&mut self, width: u32, height: u32, rgba: Vec<u8>) {
