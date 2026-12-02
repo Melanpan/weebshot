@@ -852,7 +852,7 @@ fn run_job(
     Ok(())
 }
 
-fn staging_parent(output: &Path) -> &Path {
+pub(super) fn staging_parent(output: &Path) -> &Path {
     output
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
@@ -880,7 +880,11 @@ fn run_stitch_frames(
 }
 
 /// Rename ffmpeg's `000000.png`, `000001.png`, … to `<prefix>_<source frame>.png`.
-fn publish_frames(staged: &Path, job: &ClipJob, cancel: &AtomicBool) -> Result<Vec<PathBuf>> {
+pub(super) fn publish_frames(
+    staged: &Path,
+    job: &ClipJob,
+    cancel: &AtomicBool,
+) -> Result<Vec<PathBuf>> {
     let prefix = match &job.frame_prefix {
         Some(prefix) => prefix.clone(),
         None => job

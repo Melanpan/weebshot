@@ -874,7 +874,7 @@ impl ClipJob {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::export::{AnimOptions, EncoderOptions};
     use std::path::PathBuf;
@@ -886,7 +886,7 @@ mod tests {
         }
     }
 
-    fn job(format: ClipFormat) -> ClipJob {
+    pub(crate) fn job(format: ClipFormat) -> ClipJob {
         ClipJob {
             anime4k: Default::default(),
             input: PathBuf::from(r"C:\anime\[Group] Show - 01.mkv"),

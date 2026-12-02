@@ -7,8 +7,8 @@ use eframe::egui::{self, RichText, vec2};
 use super::{App, JobState, sidebar::heading};
 use crate::{
     export::{
-        ExportJob,
-        infer::{Backend, Fill, Input, Job, SourceKind},
+        ClipFormat, ClipJob, ExportJob,
+        infer::{Backend, Fill, Input, Job, RangeOutput, SourceKind},
     },
     fonts::icon,
     keymap::Action,
@@ -16,6 +16,7 @@ use crate::{
         CATALOG, ModelSpec, Task,
         store::{self, InstallJob, Source, Status},
     },
+    tracks::TrackKind,
     util::{expand_template, human_size},
 };
 
@@ -240,18 +241,42 @@ impl App {
                 });
         });
         let has_stitch = self.stitch_for_ai().is_some();
+        let has_range = self.player.file.is_some() && self.has_range();
         let ai = &mut self.settings.ai;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.weak("Source");
             ui.selectable_value(&mut ai.source, SourceKind::Frame, "Current frame");
+            ui.add_enabled_ui(has_range, |ui| {
+                ui.selectable_value(&mut ai.source, SourceKind::Range, "In→Out")
+                    .on_hover_text("Every frame of the marked range")
+                    .on_disabled_hover_text("Set In/Out on the timeline first (I / O)");
+            });
             ui.add_enabled_ui(has_stitch, |ui| {
                 ui.selectable_value(&mut ai.source, SourceKind::Stitch, "Stitch result")
                     .on_disabled_hover_text("Stitch something first (Stitch tab)");
             });
         });
-        if ai.source == SourceKind::Stitch && !has_stitch {
+        if (ai.source == SourceKind::Stitch && !has_stitch)
+            || (ai.source == SourceKind::Range && !has_range)
+        {
             ai.source = SourceKind::Frame;
         }
+        if ai.source == SourceKind::Range {
+            ui.horizontal(|ui| {
+                ui.weak("Output");
+                for &format in RangeOutput::ALL {
+                    ui.selectable_value(&mut ai.range_output, format, format.label());
+                }
+            });
+            let format = ai.range_output;
+            if let Ok(job) = self.ai_range_frames(format) {
+                let frames = job.frame_count();
+                ui.weak(format!(
+                    "{frames} frames. Expect about a second per frame on a GPU, several on a CPU."
+                ));
+            }
+        }
+        let ai = &mut self.settings.ai;
         ui.horizontal(|ui| {
             ui.weak("Background");
             let mut solid = matches!(ai.fill, Fill::Color(_));
@@ -264,8 +289,13 @@ impl App {
                 ai.fill = Fill::Transparent;
             }
         });
-        ui.checkbox(&mut ai.mask, "Also save the mask")
-            .on_hover_text("A greyscale PNG next to the result (_mask.png)");
+        let mask_possible =
+            ai.source != SourceKind::Range || ai.range_output == RangeOutput::Frames;
+        ui.add_enabled_ui(mask_possible, |ui| {
+            ui.checkbox(&mut ai.mask, "Also save the mask")
+                .on_hover_text("Greyscale PNGs next to the result (_mask)")
+                .on_disabled_hover_text("Masks are saved with PNG frames only; WebM keeps alpha");
+        });
         ui.horizontal(|ui| {
             ui.weak("Device");
             egui::ComboBox::from_id_salt("ai_backend")
@@ -283,8 +313,10 @@ impl App {
         let ready = helper_ok
             && match self.settings.ai.source {
                 SourceKind::Frame => self.player.file.is_some(),
+                SourceKind::Range => has_range && self.tool_status.ffmpeg.is_ok(),
                 SourceKind::Stitch => has_stitch,
             };
+        let can_copy = ready && self.settings.ai.source != SourceKind::Range;
         let label = installed
             .iter()
             .find(|s| s.id == self.settings.ai.model)
@@ -296,11 +328,12 @@ impl App {
                 let shortcut = self.settings.keymap.text(Action::AiCopy);
                 if ui
                     .add_enabled(
-                        ready,
+                        can_copy,
                         egui::Button::new(format!("{} Copy", icon::CLIPBOARD))
                             .min_size(vec2(0.0, 28.0)),
                     )
                     .on_hover_text(format!("Run and copy the result ({shortcut})"))
+                    .on_disabled_hover_text("Ranges are saved to a file or folder")
                     .clicked()
                 {
                     self.pending.push(Action::AiCopy);
@@ -337,6 +370,38 @@ impl App {
                     .then(|| self.available_output(&dir, &format!("{base}_{suffix}"), "png"));
                 (Input::Frame(frame), video, output)
             }
+            SourceKind::Range => {
+                if copy {
+                    return self
+                        .error("Ranges are saved to a file or folder; they can't be copied");
+                }
+                let Some(dir) = self.out_dir() else {
+                    return self.error("Open a video first");
+                };
+                if self.tool_status.ffmpeg.is_err() {
+                    return self.error("ffmpeg not found — see Options → Export");
+                }
+                let format = options.range_output;
+                let frames = match self.ai_range_frames(format) {
+                    Ok(job) => job,
+                    Err(e) => return self.error(e),
+                };
+                let stem = expand_template(&self.settings.clip_template, &self.template_vars(&[]));
+                let output = self.available_output(
+                    &dir,
+                    &format!("{stem}_{suffix}"),
+                    format.ext().unwrap_or(""),
+                );
+                let video = frames.input.clone();
+                (
+                    Input::Range {
+                        frames: Box::new(frames),
+                        format,
+                    },
+                    video,
+                    Some(output),
+                )
+            }
             SourceKind::Stitch => {
                 let Some((artifact, video, dir, base)) = self.stitch_for_ai() else {
                     return self.error("Finish a stitch first");
@@ -352,10 +417,63 @@ impl App {
             source_video,
             input,
             fill: options.fill,
-            mask: options.mask,
+            mask: options.mask
+                && (options.source != SourceKind::Range
+                    || options.range_output == RangeOutput::Frames),
             backend: options.backend,
             output,
         }));
         self.info(format!("{} queued — see the Queue tab", spec.task.label()));
+    }
+
+    /// The PNG frames job that decodes the In→Out range for a model: clean frames (no
+    /// subtitles), sampled and sized for what `format` becomes.
+    fn ai_range_frames(&self, format: RangeOutput) -> Result<ClipJob, String> {
+        let input = self.player.file.clone().ok_or("Open a video first")?;
+        if !self.has_range() {
+            return Err("Set an In and/or Out point first (I / O)".into());
+        }
+        let (start, end) = self.clip_range();
+        if end - start < 0.05 {
+            return Err("The In→Out range is empty".into());
+        }
+        let s = &self.settings;
+        let fps = self.player.fps;
+        let (frame_step, max_height) = match format {
+            RangeOutput::Frames => (s.frames.step(fps), s.frames.height),
+            RangeOutput::Gif => (
+                ((fps / f64::from(s.anim_fps.max(1))).round() as u32).max(1),
+                s.anim_height,
+            ),
+            RangeOutput::Webm | RangeOutput::Apng => (1, s.max_height),
+        };
+        let audio_ff_index = (s.include_audio && format == RangeOutput::Webm)
+            .then(|| self.player.current(TrackKind::Audio)?.ff_index)
+            .flatten();
+        Ok(ClipJob {
+            anime4k: Default::default(),
+            input,
+            start,
+            end,
+            format: ClipFormat::Frames,
+            stream_copy: false,
+            quality: s.quality,
+            target_mb: None,
+            audio_ff_index,
+            subs: None,
+            crop: if s.clip_crop { self.view_crop() } else { None },
+            max_height,
+            src_height: self.player.video_height,
+            max_fps: None,
+            src_fps: Some(fps),
+            fps: s.anim_fps,
+            anim: s.anim,
+            encoder: s.encoder.clone(),
+            use_gifsicle: false,
+            loop_count: 1,
+            frame_step,
+            frame_prefix: None,
+            output: PathBuf::new(),
+        })
     }
 }

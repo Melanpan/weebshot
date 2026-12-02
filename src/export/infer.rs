@@ -8,10 +8,13 @@ use std::{
     },
 };
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::{Scratch, Step, SubSource, Tool, Tools, anime4k::Frame, run_steps, save_image_data};
+use super::{
+    ClipJob, Scratch, Step, SubSource, TempFiles, Tool, Tools, anime4k::Frame, publish_frames,
+    run_steps, save_image_data, staging_parent,
+};
 use crate::models::ModelSpec;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,7 +67,44 @@ impl Fill {
 pub enum SourceKind {
     #[default]
     Frame,
+    /// Every frame of the In→Out range.
+    Range,
     Stitch,
+}
+
+/// What an In→Out range becomes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RangeOutput {
+    /// VP9 with an alpha channel, and the source audio.
+    #[default]
+    Webm,
+    Apng,
+    Gif,
+    /// Numbered PNGs in a new folder, named like PNG frame exports.
+    Frames,
+}
+
+impl RangeOutput {
+    pub const ALL: &[Self] = &[Self::Webm, Self::Apng, Self::Gif, Self::Frames];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Webm => "WebM",
+            Self::Apng => "APNG",
+            Self::Gif => "GIF",
+            Self::Frames => "PNG frames",
+        }
+    }
+
+    /// File extension, or `None` for a folder.
+    pub fn ext(self) -> Option<&'static str> {
+        match self {
+            Self::Webm => Some("webm"),
+            Self::Apng => Some("png"),
+            Self::Gif => Some("gif"),
+            Self::Frames => None,
+        }
+    }
 }
 
 /// The AI tab's choices, saved with the settings.
@@ -80,6 +120,7 @@ pub struct Options {
     /// Also save the mask as a greyscale PNG next to the result.
     pub mask: bool,
     pub backend: Backend,
+    pub range_output: RangeOutput,
 }
 
 impl Default for Options {
@@ -91,6 +132,7 @@ impl Default for Options {
             color: [0, 255, 0],
             mask: false,
             backend: Backend::Auto,
+            range_output: RangeOutput::Webm,
         }
     }
 }
@@ -100,6 +142,11 @@ pub enum Input {
     Frame(Frame),
     /// An image already on disk, e.g. a stitch result; the `Arc` keeps it alive.
     Image(Arc<crate::stitch::Artifact>),
+    /// A PNG frames job for the range (its `output` is ignored) and what to make of it.
+    Range {
+        frames: Box<ClipJob>,
+        format: RangeOutput,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -116,10 +163,95 @@ pub struct Job {
     pub output: Option<PathBuf>,
 }
 
-/// `shot.png` → `shot_mask.png`.
+/// `shot.png` → `shot_mask.png`; a frames folder `clip` → `clip_mask`.
 pub fn mask_path(output: &Path) -> PathBuf {
     let stem = output.file_stem().unwrap_or_default().to_string_lossy();
-    output.with_file_name(format!("{stem}_mask.png"))
+    if output.extension().is_some() {
+        output.with_file_name(format!("{stem}_mask.png"))
+    } else {
+        output.with_file_name(format!("{stem}_mask"))
+    }
+}
+
+/// Encode the numbered PNGs in `frames` at `fps`, with the clip's audio for WebM.
+fn encode_step(
+    frames: &Path,
+    fps: f64,
+    clip: &ClipJob,
+    format: RangeOutput,
+    alpha: bool,
+    output: &Path,
+) -> Option<Step> {
+    let mut args: Vec<String> = [
+        "-hide_banner",
+        "-nostdin",
+        "-y",
+        "-loglevel",
+        "warning",
+        "-progress",
+        "pipe:1",
+        "-nostats",
+        "-framerate",
+    ]
+    .map(String::from)
+    .into();
+    args.push(format!("{fps:.6}"));
+    args.extend(["-start_number".into(), "0".into(), "-i".into()]);
+    args.push(frames.join("%06d.png").to_string_lossy().into_owned());
+    let audio = clip.audio_ff_index.filter(|_| format == RangeOutput::Webm);
+    if let Some(index) = audio {
+        args.extend([
+            "-ss".into(),
+            format!("{:.6}", clip.start),
+            "-t".into(),
+            format!("{:.6}", clip.end - clip.start),
+            "-i".into(),
+            clip.input.to_string_lossy().into_owned(),
+            "-map".into(),
+            "0:v".into(),
+            "-map".into(),
+            format!("1:{index}"),
+        ]);
+    }
+    let codec: &[&str] = match format {
+        RangeOutput::Frames => return None,
+        RangeOutput::Webm => &[
+            "-c:v",
+            "libvpx-vp9",
+            "-b:v",
+            "0",
+            "-crf",
+            "30",
+            "-row-mt",
+            "1",
+            "-auto-alt-ref",
+            "0",
+        ],
+        RangeOutput::Apng => &["-plays", "0", "-f", "apng"],
+        RangeOutput::Gif => &[
+            "-filter_complex",
+            "[0:v]split[a][b];[a]palettegen=reserve_transparent=1:stats_mode=diff[p];\
+             [b][p]paletteuse=dither=bayer:bayer_scale=3:diff_mode=rectangle:alpha_threshold=128",
+            "-loop",
+            "0",
+        ],
+    };
+    args.extend(codec.iter().map(|s| s.to_string()));
+    if format == RangeOutput::Webm {
+        let pix = if alpha { "yuva420p" } else { "yuv420p" };
+        args.extend(["-pix_fmt".into(), pix.into()]);
+        if audio.is_some() {
+            args.extend(["-c:a", "libopus", "-b:a", "128k", "-shortest"].map(String::from));
+        }
+    }
+    args.push(output.to_string_lossy().into_owned());
+    Some(Step {
+        tool: Tool::Ffmpeg,
+        args,
+        label: "Encoding",
+        weight: 1.0,
+        reports_progress: true,
+    })
 }
 
 impl Job {
@@ -160,11 +292,16 @@ impl Job {
         cancel: &AtomicBool,
         report: impl Fn(f32, Option<f32>, &'static str),
     ) -> Result<Option<image::RgbaImage>> {
+        if let Input::Range { frames, format } = &self.input {
+            self.run_range(tools, id, frames, *format, cancel, report)?;
+            return Ok(None);
+        }
         let scratch = Scratch::new(&std::env::temp_dir(), id)?;
         let result = scratch.path.join("result.png");
         let mask = (self.mask && self.output.is_some()).then(|| scratch.path.join("mask.png"));
         let mut steps = Vec::new();
         let input = match &self.input {
+            Input::Range { .. } => unreachable!(),
             Input::Image(artifact) => artifact.0.clone(),
             Input::Frame(Frame::Captured(data)) => {
                 let path = scratch.path.join("frame.png");
@@ -227,6 +364,85 @@ impl Job {
     }
 }
 
+impl Job {
+    fn run_range(
+        &self,
+        tools: &Tools,
+        id: u64,
+        clip: &ClipJob,
+        format: RangeOutput,
+        cancel: &AtomicBool,
+        report: impl Fn(f32, Option<f32>, &'static str),
+    ) -> Result<()> {
+        let output = self.output.as_deref().context("A range needs an output")?;
+        let mask_output = self.mask.then(|| mask_path(output));
+        for path in std::iter::once(output).chain(mask_output.as_deref()) {
+            if path.exists() {
+                bail!("Output already exists: {}", path.display());
+            }
+        }
+        // Decoded frames are temporary; results are staged next to the output, so
+        // publishing them is a rename.
+        let scratch = Scratch::new(&std::env::temp_dir(), id)?;
+        let staging = Scratch::new(staging_parent(output), id)?;
+        let mut staged = clip.clone();
+        SubSource::prepare(&mut staged.subs, &scratch)?;
+        staged.output = scratch.path.join("frames");
+        std::fs::create_dir(&staged.output)?;
+        let tmp = TempFiles {
+            passlog: scratch.path.join("pass"),
+            palette: scratch.path.join("palette.png"),
+        };
+        let mut steps = staged.build_steps(&tmp)?;
+        for step in &mut steps {
+            step.label = "Decoding frames";
+        }
+        let results = staging.path.join("results");
+        let masks = mask_output.as_ref().map(|_| staging.path.join("masks"));
+        let mut infer = self.step(&staged.output, &results, masks.as_deref());
+        // Weigh the bar by work: the model takes far longer per frame than decoding.
+        infer.weight = 4.0 * clip.frame_count().max(1) as f32 / 24.0 + 1.0;
+        steps.push(infer);
+        let fps =
+            clip.src_fps.filter(|f| *f > 0.0).unwrap_or(24.0) / f64::from(clip.frame_step.max(1));
+        let encoded = format
+            .ext()
+            .map(|ext| staging.path.join(format!("result.{ext}")));
+        if let Some(encoded) = &encoded {
+            let alpha = self.fill == Fill::Transparent;
+            steps.extend(encode_step(&results, fps, clip, format, alpha, encoded));
+        }
+        let duration = (clip.end - clip.start).max(0.001);
+        run_steps(tools, duration, &steps, cancel, &report)?;
+        if cancel.load(Ordering::Relaxed) {
+            bail!("cancelled");
+        }
+
+        // Frame folders get source frame numbers, like Clip → PNG frames.
+        let named = |dest: &Path| ClipJob {
+            output: dest.to_path_buf(),
+            frame_prefix: None,
+            ..clip.clone()
+        };
+        match &encoded {
+            None => {
+                publish_frames(&results, &named(output), cancel)?;
+            }
+            Some(encoded) => {
+                if output.exists() {
+                    bail!("Output already exists: {}", output.display());
+                }
+                std::fs::rename(encoded, output)
+                    .with_context(|| format!("Could not publish {}", output.display()))?;
+            }
+        }
+        if let (Some(masks), Some(dest)) = (&masks, &mask_output) {
+            publish_frames(masks, &named(dest), cancel)?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,6 +488,37 @@ mod tests {
             Path::new("/out/a_mask.png")
         );
         assert_eq!(Fill::Transparent.arg(), "transparent");
+    }
+
+    #[test]
+    fn range_encoding_arguments() {
+        let mut clip = super::super::ffmpeg::tests::job(super::super::ClipFormat::Frames);
+        clip.audio_ff_index = Some(2);
+        let frames = Path::new("/s/results");
+        let out = Path::new("/o/clip.webm");
+        let args = |format, alpha| {
+            encode_step(frames, 23.976, &clip, format, alpha, out).map(|s| s.args.join(" "))
+        };
+        let webm = args(RangeOutput::Webm, true).unwrap();
+        assert!(webm.contains("-framerate 23.976000 -start_number 0 -i /s/results/%06d.png"));
+        assert!(webm.contains("-ss 83.500000 -t 10.000000"));
+        assert!(webm.contains("-map 0:v -map 1:2"));
+        assert!(webm.contains("-c:v libvpx-vp9") && webm.contains("-pix_fmt yuva420p"));
+        assert!(webm.contains("-c:a libopus") && webm.ends_with("/o/clip.webm"));
+        assert!(
+            args(RangeOutput::Webm, false)
+                .unwrap()
+                .contains("-pix_fmt yuv420p ")
+        );
+        let gif = args(RangeOutput::Gif, true).unwrap();
+        assert!(gif.contains("reserve_transparent=1") && !gif.contains("libopus"));
+        assert!(!gif.contains("-map"));
+        assert!(args(RangeOutput::Apng, true).unwrap().contains("-f apng"));
+        assert!(args(RangeOutput::Frames, true).is_none());
+        assert_eq!(
+            mask_path(Path::new("/o/clip_cutout")),
+            Path::new("/o/clip_cutout_mask")
+        );
     }
 
     #[test]
