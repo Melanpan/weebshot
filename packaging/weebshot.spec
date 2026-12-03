@@ -71,6 +71,9 @@ install -Dm0644 %{appdir}/usr/share/doc/weebshot/THIRD-PARTY.md %{buildroot}%{_d
 %doc %{_datadir}/doc/weebshot/
 
 %changelog
+* Thu Dec 03 2026 Weebshot contributors - 0.6.1-1
+- Release 0.6.1 with background removal fixes for WebM transparency and GPU loss.
+
 * Wed Dec 02 2026 Weebshot contributors - 0.6.0-1
 - Release 0.6.0 with optional background removal, image support, and PNG frame exports.
 

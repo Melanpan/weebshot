@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.1 — 2026-12-03
+
+This release fixes two background removal problems.
+
+### Fixes
+
+- **Transparent WebM cutouts showed the original background in some players.** VP9 stores
+  transparency as a separate layer that Safari, QuickTime and other players ignore, and the
+  colour layer still held the full frame. The colour under transparent pixels is now black, so
+  those players show the subject on black. Files are also a little smaller.
+- **Background removal no longer fails when the GPU drops out partway through a clip** ("Device
+  is lost" on Windows). On *Auto* it finishes the remaining frames on the CPU and says so in the
+  log.
+
 ## 0.6.0 — 2026-12-02
 
 This release adds optional background removal, opens images, and exports frame ranges as PNG
