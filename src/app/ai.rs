@@ -737,7 +737,9 @@ impl App {
         }
         let busy = preview.running.is_some();
         let tried = preview.tried.clone();
-        if busy || !self.player.paused {
+        // Wait until the frame on screen is the one the subject names: a capture during a load
+        // or seek would get the previous frame, labelled with the new file or time.
+        if busy || !self.player.paused || !self.player.settled() {
             return;
         }
         let Some(subject) = self.preview_subject() else {

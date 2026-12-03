@@ -98,6 +98,8 @@ pub struct Player {
     pub chapters: Vec<(f64, String)>,
     /// A seek has been sent and mpv hasn't shown the resulting frame yet.
     seek_in_flight: Option<Instant>,
+    /// mpv has shown a frame of the current file (a PLAYBACK_RESTART after its FILE_LOADED).
+    frame_ready: bool,
     /// Newest seek requested while one was in flight; older ones are dropped.
     pending_seek: Option<(f64, bool)>,
     /// Last position delivered by mpv, including while a seek target is displayed.
@@ -228,6 +230,7 @@ impl Player {
             loaded: false,
             chapters: Vec::new(),
             seek_in_flight: None,
+            frame_ready: false,
             pending_seek: None,
             reported_time: None,
             edited_sub: None,
@@ -265,6 +268,7 @@ impl Player {
         self.seek_in_flight = None;
         self.pending_seek = None;
         self.reported_time = None;
+        self.frame_ready = false;
         // Everything below describes the previous file. mpv reports the new values
         // as property changes / FILE_LOADED; until then nothing must build on the
         // old ones (e.g. thumbnails sized for the old aspect ratio and frame rate).
@@ -311,6 +315,7 @@ impl Player {
         self.seek_in_flight = None;
         self.pending_seek = None;
         self.reported_time = None;
+        self.frame_ready = false;
         self.aid = None;
         self.sid = None;
         self.video_height = None;
@@ -377,6 +382,10 @@ impl Player {
                     // next seek, and this is also the thread that renders video.
                     // Drain old events before dispatching the next queued target.
                     self.seek_in_flight = None;
+                    // A restart queued before this file's FILE_LOADED belongs to the previous one.
+                    if self.loaded || file_loaded {
+                        self.frame_ready = true;
+                    }
                 }
                 sys::mpv_event_id_MPV_EVENT_START_FILE => {
                     let start = unsafe { &*(ev.data as *const sys::mpv_event_start_file) };
@@ -714,6 +723,16 @@ impl Player {
         self.seek_in_flight = Some(Instant::now());
     }
 
+    /// The file's first frame is up and no seek is outstanding, so the frame on screen is the
+    /// one at `time`. Right after `load` or `seek`, `file` and `time` already name the target
+    /// while mpv still shows the previous frame.
+    pub fn settled(&self) -> bool {
+        self.loaded
+            && self.frame_ready
+            && self.seek_in_flight.is_none()
+            && self.pending_seek.is_none()
+    }
+
     pub fn seek_relative(&mut self, delta: f64) {
         self.pending_seek = None;
         self.reported_time = None;
@@ -1002,6 +1021,60 @@ mod tests {
         assert!(error.contains("corrupt.mkv"), "{error}");
         assert!(player.file.is_none());
         assert!(player.pending_seek.is_none());
+    }
+
+    #[test]
+    fn settled_after_load_means_the_new_files_frame_is_up() {
+        let root = crate::export::Scratch::new(&std::env::temp_dir(), 0).unwrap();
+        let clip = |name: &str, color: &str| {
+            let path = root.path.join(name);
+            let output = std::process::Command::new(crate::export::find_tool("ffmpeg"))
+                .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+                .arg(format!("color=c={color}:s=64x64:r=10:d=2"))
+                .args(["-c:v", "ffv1"])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            path
+        };
+        let (red, blue) = (clip("red.mkv", "red"), clip("blue.mkv", "blue"));
+        let mut player = test_player();
+        let settle = |player: &mut Player| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !player.settled() {
+                assert!(Instant::now() < deadline, "never settled");
+                std::thread::sleep(Duration::from_millis(5));
+                player.poll();
+            }
+        };
+        player.load(&red).unwrap();
+        settle(&mut player);
+        player.seek(1.0, true);
+        assert!(!player.settled(), "a seek is outstanding");
+        player.load(&blue).unwrap();
+        assert!(!player.settled(), "the new file isn't up yet");
+        player.poll();
+        settle(&mut player);
+        let shot = root.path.join("shot.png");
+        player.screenshot(&shot, ShotFormat::Png, false).unwrap();
+        let px = image::open(&shot).unwrap().to_rgb8().get_pixel(32, 32).0;
+        assert!(
+            px[2] > 200 && px[0] < 50,
+            "expected the blue file, got {px:?}"
+        );
+        // Images settle too, or nothing waiting on them would ever start.
+        let green = root.path.join("green.png");
+        image::RgbImage::from_pixel(64, 64, image::Rgb([0, 255, 0]))
+            .save(&green)
+            .unwrap();
+        player.load(&green).unwrap();
+        settle(&mut player);
+        player.screenshot(&shot, ShotFormat::Png, false).unwrap();
+        let px = image::open(&shot).unwrap().to_rgb8().get_pixel(32, 32).0;
+        assert!(px[1] > 200 && px[0] < 50, "expected the image, got {px:?}");
+        player.close();
+        assert!(!player.settled());
     }
 
     #[test]
