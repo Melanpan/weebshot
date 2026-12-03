@@ -346,14 +346,20 @@ fn run(args: &RunArgs) -> Result<()> {
             }
             Ok(())
         });
-        let mut first = true;
-        for item in in_rx {
+        for (i, item) in in_rx.into_iter().enumerate() {
             let (img, chw, output, mask) = item?;
             let alpha = match infer(&mut session, &manifest, chw.clone()) {
                 Ok(a) => a,
-                // Some GPU failures only show up on the first run, not at session creation.
-                Err(e) if first && gpu && args.backend == Backend::Auto => {
+                // Some GPU failures only show up on the first run, not at session creation, and
+                // the device can also be lost partway through a long clip (a driver reset or
+                // timeout, typically on Windows). Finish on the CPU rather than failing the job.
+                Err(e) if gpu && args.backend == Backend::Auto => {
                     eprintln!("WebGPU failed, using CPU: {e:#}");
+                    if i > 0 {
+                        emit(format_args!(
+                            "log=GPU failed after {i} frame(s), finishing on the CPU"
+                        ));
+                    }
                     session = self::session(&env, &model, false)?;
                     gpu = false;
                     emit("backend=cpu");
@@ -361,7 +367,6 @@ fn run(args: &RunArgs) -> Result<()> {
                 }
                 Err(e) => return Err(e),
             };
-            first = false;
             if out_tx.send((img, alpha, output, mask)).is_err() {
                 break; // the writer failed; its error is reported below
             }

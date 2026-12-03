@@ -94,7 +94,8 @@ GPU and several seconds per frame on a CPU. The tab shows how many frames the ra
 **Device** in *Options → AI models* chooses where every model runs:
 
 - **Auto** (recommended) uses the GPU through WebGPU (Vulkan on Linux, Direct3D 12 on Windows,
-  Metal on macOS) and falls back to the CPU if the GPU can't run it. It also uses the CPU when
+  Metal on macOS) and falls back to the CPU if the GPU can't run it, including when the GPU
+  drops out partway through a range. It also uses the CPU when
   the only "GPU" is a software renderer (common in virtual machines and remote desktops), which
   would be many times slower.
 - **GPU** fails rather than falling back.
@@ -110,5 +111,12 @@ used.
   needs macOS 13.4 or later; the rest of weebshot runs on macOS 12.
 - **Install failed**: check the Logs tab. If the download was interrupted, click **Install**
   again. A damaged install shows **Incomplete** and can be reinstalled the same way.
+- **The cutout is patchy or flickers**: the model looks at each frame on its own. It does best
+  with a clear subject against a distinct background, like most anime. Grainy, low-contrast or
+  black-and-white footage, and close-ups where the subject fills the frame, can make it drop
+  parts of the subject or change its mind from frame to frame. Check with **Preview** first.
+- **A transparent WebM shows a black background**: the player doesn't support VP9
+  transparency (Safari and QuickTime, for example). Browsers like Chrome and Firefox, Discord on
+  desktop and most video editors show it transparent. For Apple apps, use APNG or PNG frames.
 - **Slow**: check the Logs tab for "Running model (CPU)". If your GPU should work, update its
   driver.

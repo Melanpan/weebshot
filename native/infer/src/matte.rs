@@ -137,6 +137,13 @@ pub fn composite(img: &DynamicImage, mask: &[u8], fill: Fill) -> DynamicImage {
             rgba.par_chunks_mut(4).zip(mask).for_each(|(px, &a)| {
                 // Keep any transparency the source already had.
                 px[3] = ((px[3] as u16 * a as u16 + 127) / 255) as u8;
+                // Clear the colour under (nearly) transparent pixels. VP9 keeps alpha as a side
+                // stream in WebM, and players that ignore it (Safari, QuickTime...) would show
+                // the original background otherwise. Models leave faint noise in the background,
+                // hence the threshold: under 8/255 the change is invisible where alpha works.
+                if px[3] < 8 {
+                    px[..3].fill(0);
+                }
             });
             DynamicImage::ImageRgba8(rgba)
         }
@@ -185,7 +192,9 @@ mod tests {
         let img = DynamicImage::ImageRgb8(RgbImage::from_pixel(2, 1, image::Rgb([200, 100, 0])));
         let mask = [255, 0];
         let out = composite(&img, &mask, Fill::Transparent).to_rgba8();
-        assert_eq!(out.as_raw(), &[200, 100, 0, 255, 200, 100, 0, 0]);
+        assert_eq!(out.as_raw(), &[200, 100, 0, 255, 0, 0, 0, 0]);
+        let out = composite(&img, &[128, 3], Fill::Transparent).to_rgba8();
+        assert_eq!(out.as_raw(), &[200, 100, 0, 128, 0, 0, 0, 3]);
         let out = composite(&img, &mask, Fill::Color([0, 255, 0])).to_rgb8();
         assert_eq!(out.as_raw(), &[200, 100, 0, 0, 255, 0]);
     }
