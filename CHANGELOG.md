@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Fixes
+
+- **Subtitle lines that start before the visible part of the timeline covered the lane label**,
+  and their text was cut off. They now stop at the edge of the track, with the text starting
+  there.
+
 ## 0.6.2 — 2026-12-03
 
 This release fixes the background removal preview after opening another file.

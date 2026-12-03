@@ -689,6 +689,12 @@ fn show(ui: &mut egui::Ui, st: &mut TimelineState, d: &Data) -> Vec<Event> {
                     if r.width() < 2.0 {
                         r = r.expand2(vec2(1.0, 0.0));
                     }
+                    // A cue running off either end must not cover the lane labels, and its
+                    // text then starts at the visible edge instead of off-screen.
+                    let r = r.intersect(track);
+                    if !r.is_positive() {
+                        continue;
+                    }
                     cue_rects.push((idx, r));
                     let is_hovered = hover.is_some_and(|h| r.contains(h));
                     if is_hovered {
