@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.2 — 2026-12-03
+
+This release fixes the background removal preview after opening another file.
+
+### Fixes
+
+- **Opening a new file with the background removal preview open showed the old result over
+  it.** The preview ran before the new file's first frame was up, so it cut out the previous
+  picture. It now waits for the new frame, and likewise after a seek.
+
 ## 0.6.1 — 2026-12-03
 
 This release fixes two background removal problems.
