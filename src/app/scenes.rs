@@ -56,6 +56,15 @@ pub(super) struct State {
     by_travel: bool,
     /// Bring the selected scene into view in the list (selected elsewhere).
     pub(super) scroll: bool,
+    /// The scene whose panorama covers the player, until playback moves on.
+    showing: Option<Showing>,
+}
+
+#[derive(Clone, Copy)]
+struct Showing {
+    index: usize,
+    /// The player has paused since: playing again closes the panorama.
+    paused: bool,
 }
 
 impl State {
@@ -290,6 +299,13 @@ impl App {
         let (start, end) = (scene.start, scene.end);
         self.scenes.selected = Some(i);
         self.player.seek(start, true);
+        if self.settings.scene_panorama {
+            self.player.set_pause(true);
+            self.scenes.showing = Some(Showing {
+                index: i,
+                paused: false,
+            });
+        }
         if zoom {
             self.timeline.zoom_to(start, end, self.player.duration);
         }
@@ -334,6 +350,119 @@ impl App {
             ),
             None => {}
         }
+    }
+
+    /// The selected scene's whole panorama over the player, so stepping through
+    /// scenes shows what each would stitch to. Playing, seeking or Escape returns
+    /// to the video.
+    pub(super) fn scene_panorama_overlay(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+        let Some(mut showing) = self.scenes.showing else {
+            return;
+        };
+        let Some(scene) = self.scenes.scenes.get(showing.index) else {
+            self.scenes.showing = None;
+            return;
+        };
+        showing.paused |= self.player.paused;
+        let frame = if self.player.fps > 0.0 {
+            1.0 / self.player.fps
+        } else {
+            0.04
+        };
+        let moved = (self.player.time - scene.start).abs() > frame / 2.0;
+        let escape = ui.memory(|m| m.focused().is_none())
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if moved || escape || (showing.paused && !self.player.paused) {
+            self.scenes.showing = None;
+            return;
+        }
+        self.scenes.showing = Some(showing);
+        if !self.player.paused {
+            // Still pausing after the seek.
+            return;
+        }
+        let p = self.palette;
+        let texture = self.scenes.texture(ui.ctx(), showing.index);
+        let scene = &self.scenes.scenes[showing.index];
+        let index = showing.index;
+        let stitch_busy = self.stitch.progress().is_some();
+        let detail = match &scene.check {
+            Check::Passed { dimensions, .. } => {
+                format!("Stitched · {} × {}", dimensions.0, dimensions.1)
+            }
+            Check::Failed(reason) => format!("Could not stitch: {reason}"),
+            Check::Pending => "Rough preview · checking…".to_owned(),
+            Check::Unchecked => "Rough preview from the search".to_owned(),
+        };
+        let title = format!(
+            "{} {}  ·  {} – {}  ·  {:.1}× frame",
+            arrow(scene.direction),
+            scene.direction,
+            fmt_time(scene.start),
+            fmt_time(scene.end),
+            1.0 + scene.travel
+        );
+        let mut action = None;
+        let comparing = egui::Area::new(egui::Id::unique("scene_panorama_badge"))
+            .fixed_pos(rect.left_top() + vec2(10.0, 10.0))
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style())
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(title).strong());
+                        ui.weak(detail);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(!stitch_busy, egui::Button::new("Stitch"))
+                                .on_hover_text("Mark this scene as In/Out and stitch it")
+                                .on_disabled_hover_text("A stitch is already running")
+                                .clicked()
+                            {
+                                action = Some(true);
+                            }
+                            if ui
+                                .button("Mark In/Out")
+                                .on_hover_text("Mark this scene, to adjust it before stitching")
+                                .clicked()
+                            {
+                                action = Some(false);
+                            }
+                            let held = ui
+                                .button("Hold for video")
+                                .on_hover_text("Shows the video frame while held")
+                                .is_pointer_button_down_on();
+                            if ui
+                                .button(icon::CLOSE)
+                                .on_hover_text("Back to the video (Esc)")
+                                .clicked()
+                            {
+                                self.scenes.showing = None;
+                            }
+                            held
+                        })
+                        .inner
+                    })
+                    .inner
+            })
+            .inner;
+        match action {
+            Some(true) => self.stitch_scene(index),
+            Some(false) => self.mark_scene(index),
+            None => {}
+        }
+        if comparing || self.scenes.showing.is_none() {
+            return;
+        }
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, p.bg0);
+        let size = fit(texture.size_vec2(), rect.size() - vec2(24.0, 24.0));
+        let shown = egui::Rect::from_center_size(rect.center(), size);
+        painter.image(
+            texture.id(),
+            shown,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE,
+        );
     }
 
     pub(super) fn scenes_ui(&mut self, ui: &mut egui::Ui) {
@@ -421,6 +550,17 @@ impl App {
                 format!("Show {rejected} that could not be stitched"),
             );
         }
+        if ui
+            .checkbox(
+                &mut self.settings.scene_panorama,
+                "Show the panorama when selecting a scene",
+            )
+            .on_hover_text("Selecting a scene pauses and shows its whole panorama in the player")
+            .changed()
+            && !self.settings.scene_panorama
+        {
+            self.scenes.showing = None;
+        }
         let prev = self.settings.keymap.text(Action::PrevScene);
         let next = self.settings.keymap.text(Action::NextScene);
         if !prev.is_empty() && !next.is_empty() {
@@ -459,57 +599,53 @@ impl App {
                 .scope_builder(row, |ui| {
                     frame.show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        // Panoramas are wide: give them the row's full width.
+                        let bound = vec2(ui.available_width(), 96.0);
+                        let image = egui::Image::new(&texture)
+                            .fit_to_exact_size(fit(texture.size_vec2(), bound));
+                        ui.allocate_ui(bound, |ui| {
+                            ui.centered_and_justified(|ui| {
+                                ui.add(image).on_hover_ui(|ui| {
+                                    ui.add(egui::Image::new(&texture).fit_to_exact_size(fit(
+                                        texture.size_vec2(),
+                                        vec2(640.0, 400.0),
+                                    )));
+                                });
+                            });
+                        });
+                        ui.label(
+                            RichText::new(format!(
+                                "{} – {}",
+                                fmt_time(scene.start),
+                                fmt_time(scene.end)
+                            ))
+                            .monospace()
+                            .size(11.0),
+                        );
+                        ui.label(format!(
+                            "{} {} · {:.1} s · {:.1}× frame",
+                            arrow(scene.direction),
+                            scene.direction,
+                            scene.end - scene.start,
+                            1.0 + scene.travel
+                        ));
+                        scene_status(ui, p, &scene.check);
                         ui.horizontal(|ui| {
-                            let image = egui::Image::new(&texture)
-                                .fit_to_exact_size(fit(texture.size_vec2(), vec2(104.0, 78.0)));
-                            ui.allocate_ui(vec2(104.0, 78.0), |ui| {
-                                ui.centered_and_justified(|ui| {
-                                    ui.add(image).on_hover_ui(|ui| {
-                                        ui.add(egui::Image::new(&texture).fit_to_exact_size(fit(
-                                            texture.size_vec2(),
-                                            vec2(320.0, 320.0),
-                                        )));
-                                    });
-                                });
-                            });
-                            ui.vertical(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} – {}",
-                                        fmt_time(scene.start),
-                                        fmt_time(scene.end)
-                                    ))
-                                    .monospace()
-                                    .size(11.0),
-                                );
-                                ui.label(format!(
-                                    "{} {} · {:.1} s · {:.1}× frame",
-                                    arrow(scene.direction),
-                                    scene.direction,
-                                    scene.end - scene.start,
-                                    1.0 + scene.travel
-                                ));
-                                scene_status(ui, p, &scene.check);
-                                ui.horizontal(|ui| {
-                                    if ui
-                                        .add_enabled(!stitch_busy, egui::Button::new("Stitch"))
-                                        .on_hover_text("Mark this scene as In/Out and stitch it")
-                                        .on_disabled_hover_text("A stitch is already running")
-                                        .clicked()
-                                    {
-                                        stitch = Some(i);
-                                    }
-                                    if ui
-                                        .button("Mark In/Out")
-                                        .on_hover_text(
-                                            "Mark this scene, to adjust it before stitching",
-                                        )
-                                        .clicked()
-                                    {
-                                        mark = Some(i);
-                                    }
-                                });
-                            });
+                            if ui
+                                .add_enabled(!stitch_busy, egui::Button::new("Stitch"))
+                                .on_hover_text("Mark this scene as In/Out and stitch it")
+                                .on_disabled_hover_text("A stitch is already running")
+                                .clicked()
+                            {
+                                stitch = Some(i);
+                            }
+                            if ui
+                                .button("Mark In/Out")
+                                .on_hover_text("Mark this scene, to adjust it before stitching")
+                                .clicked()
+                            {
+                                mark = Some(i);
+                            }
                         });
                     })
                 })

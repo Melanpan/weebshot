@@ -14,8 +14,9 @@ use std::path::Path;
 pub const MIN_TRAVEL: f32 = 0.15;
 /// Longest stretch a single pan may hold in memory before it is settled as it is.
 const MAX_PAN_SECONDS: f64 = 60.0;
-/// Long edge of the rough panorama sent to the interface.
-const PREVIEW_EDGE: u32 = 320;
+/// Long edge of the panorama sent to the interface, which can show it filling
+/// the player.
+const PREVIEW_EDGE: u32 = 1280;
 
 #[derive(Clone, Debug)]
 pub struct ScanJob {
@@ -315,15 +316,9 @@ impl<'a> Finder<'a> {
 
     fn push(&mut self, frame: RgbImage, cancel: &AtomicBool) -> Result<Vec<Scene>> {
         let gray = motion::grayscale(&frame);
-        let color = imageops::resize(
-            &frame,
-            (frame.width() / 2).max(1),
-            (frame.height() / 2).max(1),
-            FilterType::Triangle,
-        );
         let n = self.count;
         self.grays.push_back(gray);
-        self.colors.push_back(color);
+        self.colors.push_back(frame);
         self.count += 1;
         if n == 0 {
             return Ok(Vec::new());
@@ -430,17 +425,17 @@ impl<'a> Finder<'a> {
         } else {
             "Diagonal"
         };
-        // Assemble the selected colour samples at half analysis size.
+        // Assemble the selected colour samples at analysis size.
         let colors = self.colors.make_contiguous();
-        let mut canvas = RgbaImage::new((w / 2).max(1), (h / 2).max(1));
+        let mut canvas = RgbaImage::new(w.max(1), h.max(1));
         for &k in &selected {
             let p = positions[k];
             let frame = image::DynamicImage::ImageRgb8(colors[lo - self.base + k].clone());
             imageops::overlay(
                 &mut canvas,
                 &frame.to_rgba8(),
-                ((p.x - min.x) / 2) as i64,
-                ((p.y - min.y) / 2) as i64,
+                (p.x - min.x) as i64,
+                (p.y - min.y) as i64,
             );
         }
         let aspect = self.aspect.0 as f32 / self.aspect.1.max(1) as f32;

@@ -45,13 +45,21 @@ scenes it has already found. **Cancel** stops it and keeps what it found so far.
 
 Each scene is listed with its time range, direction, length and how many frames of
 artwork it reveals (*1.7× frame* is a stitch 1.7 frames wide or tall). The picture is
-a rough panorama put together from the small analysis frames, or the real result once a
-thorough search has stitched it. Hover it for a larger view. Sort the list in time order
+a rough panorama put together from the analysis frames, or the real result once a
+thorough search has stitched it. The rough one is blurry and can show bands where frames
+overlap; it is there to judge framing, not quality. Hover it for a larger view. Sort the list in time order
 or largest first.
 
 - **Click a scene** to go to it; the timeline zooms to its range.
 - **Stitch** marks the scene as In/Out and runs **Stitch Selection** ([Alt+Shift+S](key:StitchSelection)).
 - **Mark In/Out** only marks it, so you can adjust the range first.
+
+Selecting a scene, from the list, the lane or with [Alt+↑](key:PrevScene)/[Alt+↓](key:NextScene),
+pauses and shows its whole panorama in the player, so you can flip through the scenes
+like a gallery. The bar at its top has **Stitch** and **Mark In/Out** too; hold
+**Hold for video** to compare with the video frame. Playing, seeking, **×** or Esc go
+back to the video. To only jump to scenes, untick **Show the panorama when selecting a
+scene**.
 
 The scenes also appear as blocks in a **Pans** lane on the timeline: click one to go to
 it, double-click to mark it as In/Out, or right-click for **Stitch this scene…**.

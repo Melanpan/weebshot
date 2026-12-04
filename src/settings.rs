@@ -97,6 +97,8 @@ pub struct Settings {
     pub stitch: crate::stitch::Options,
     /// "Find stitchable scenes" also stitches each pan to confirm it.
     pub scene_scan_thorough: bool,
+    /// Selecting a found scene shows its panorama in the player.
+    pub scene_panorama: bool,
 
     // Clip
     pub clip_anime4k: crate::export::anime4k::Options,
@@ -184,6 +186,7 @@ impl Default for Settings {
             shot_crop: false,
             stitch: crate::stitch::Options::default(),
             scene_scan_thorough: false,
+            scene_panorama: true,
             clip_anime4k: Default::default(),
             clip_format: ClipFormat::Webm,
             clip_stream_copy: false,

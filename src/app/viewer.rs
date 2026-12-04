@@ -261,6 +261,7 @@ impl App {
             self.apply_view(rect_px);
             self.player.paint(ui, video_rect);
             self.ai_preview_overlay(ui, video_rect);
+            self.scene_panorama_overlay(ui, video_rect);
             if let Some(preview) = self.timeline.marker_preview {
                 self.marker_overlay(ui, video_rect, preview);
             }
