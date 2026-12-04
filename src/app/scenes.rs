@@ -354,14 +354,20 @@ impl App {
 
     /// The selected scene's whole panorama over the player, so stepping through
     /// scenes shows what each would stitch to. Playing, seeking or Escape returns
-    /// to the video.
-    pub(super) fn scene_panorama_overlay(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
+    /// to the video; double-clicking it stitches the scene. Returns whether the
+    /// panorama owns the viewer's clicks (they must not toggle playback).
+    pub(super) fn scene_panorama_overlay(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: egui::Rect,
+        response: &egui::Response,
+    ) -> bool {
         let Some(mut showing) = self.scenes.showing else {
-            return;
+            return false;
         };
         let Some(scene) = self.scenes.scenes.get(showing.index) else {
             self.scenes.showing = None;
-            return;
+            return false;
         };
         showing.paused |= self.player.paused;
         let frame = if self.player.fps > 0.0 {
@@ -374,12 +380,12 @@ impl App {
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if moved || escape || (showing.paused && !self.player.paused) {
             self.scenes.showing = None;
-            return;
+            return false;
         }
         self.scenes.showing = Some(showing);
         if !self.player.paused {
             // Still pausing after the seek.
-            return;
+            return true;
         }
         let p = self.palette;
         let texture = self.scenes.texture(ui.ctx(), showing.index);
@@ -405,7 +411,7 @@ impl App {
         let mut action = None;
         let comparing = egui::Area::new(egui::Id::unique("scene_panorama_badge"))
             .fixed_pos(rect.left_top() + vec2(10.0, 10.0))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style())
                     .show(ui, |ui| {
@@ -445,13 +451,24 @@ impl App {
                     .inner
             })
             .inner;
+        if response.double_clicked() && !stitch_busy {
+            action = Some(true);
+        }
         match action {
             Some(true) => self.stitch_scene(index),
             Some(false) => self.mark_scene(index),
             None => {}
         }
-        if comparing || self.scenes.showing.is_none() {
-            return;
+        if self.scenes.showing.is_none() {
+            return false;
+        }
+        if comparing {
+            return true;
+        }
+        if !stitch_busy {
+            response
+                .clone()
+                .on_hover_text("Double-click to stitch this scene");
         }
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, p.bg0);
@@ -463,6 +480,33 @@ impl App {
             egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             egui::Color32::WHITE,
         );
+        true
+    }
+
+    /// Home/End and Page Up/Down walk the list while the Stitch tab is open,
+    /// in its current order. Returns the scene to select.
+    fn scene_keys(&self, ctx: &egui::Context, order: &[usize]) -> Option<usize> {
+        if order.is_empty() || ctx.egui_wants_keyboard_input() {
+            return None;
+        }
+        let at = self
+            .scenes
+            .selected
+            .and_then(|s| order.iter().position(|&i| i == s));
+        let last = order.len() - 1;
+        let key = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+        let to = if key(egui::Key::Home) {
+            0
+        } else if key(egui::Key::End) {
+            last
+        } else if key(egui::Key::PageDown) {
+            at.map_or(0, |at| (at + 1).min(last))
+        } else if key(egui::Key::PageUp) {
+            at.map_or(0, |at| at.saturating_sub(1))
+        } else {
+            return None;
+        };
+        (at != Some(to)).then(|| order[to])
     }
 
     pub(super) fn scenes_ui(&mut self, ui: &mut egui::Ui) {
@@ -566,6 +610,7 @@ impl App {
         if !prev.is_empty() && !next.is_empty() {
             ui.weak(format!("{prev}/{next} go to the previous/next scene."));
         }
+        ui.weak("Page Up/Down and Home/End step through this list.");
         let mut order: Vec<_> = self.scenes.shown().collect();
         if self.scenes.by_travel {
             order.sort_by(|&a, &b| {
@@ -574,7 +619,7 @@ impl App {
                     .total_cmp(&self.scenes.scenes[a].travel)
             });
         }
-        let mut select = None;
+        let mut select = self.scene_keys(ui.ctx(), &order);
         let mut mark = None;
         let mut stitch = None;
         let ctx = ui.ctx().clone();
@@ -659,6 +704,7 @@ impl App {
         }
         if let Some(i) = select {
             self.select_scene(i, true);
+            self.scenes.scroll = true;
         }
         if let Some(i) = mark {
             self.mark_scene(i);

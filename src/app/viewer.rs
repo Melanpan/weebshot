@@ -261,11 +261,11 @@ impl App {
             self.apply_view(rect_px);
             self.player.paint(ui, video_rect);
             self.ai_preview_overlay(ui, video_rect);
-            self.scene_panorama_overlay(ui, video_rect);
+            let panorama = self.scene_panorama_overlay(ui, video_rect, &response);
             if let Some(preview) = self.timeline.marker_preview {
                 self.marker_overlay(ui, video_rect, preview);
             }
-            if response.clicked() && !image {
+            if response.clicked() && !image && !panorama {
                 self.pending.push(Action::PlayPause);
             }
             // Drag (or middle-drag) to pan when the picture is bigger than the viewer.

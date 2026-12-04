@@ -56,7 +56,8 @@ or largest first.
 
 Selecting a scene, from the list, the lane or with [Alt+↑](key:PrevScene)/[Alt+↓](key:NextScene),
 pauses and shows its whole panorama in the player, so you can flip through the scenes
-like a gallery. The bar at its top has **Stitch** and **Mark In/Out** too; hold
+like a gallery. Double-click the panorama to stitch it. The bar at its top has
+**Stitch** and **Mark In/Out** too; hold
 **Hold for video** to compare with the video frame. Playing, seeking, **×** or Esc go
 back to the video. To only jump to scenes, untick **Show the panorama when selecting a
 scene**.
@@ -64,6 +65,8 @@ scene**.
 The scenes also appear as blocks in a **Pans** lane on the timeline: click one to go to
 it, double-click to mark it as In/Out, or right-click for **Stitch this scene…**.
 [Alt+↑](key:PrevScene) and [Alt+↓](key:NextScene) jump to the previous and next scene.
+While the Stitch tab is open, Page Up/Page Down step through the list in its current
+order, and Home/End go to its first and last scene.
 Results stay until you open another file or search again. Moving In/Out edges snaps to
 scene edges as it does to subtitle lines.
 
