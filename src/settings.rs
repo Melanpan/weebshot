@@ -95,6 +95,8 @@ pub struct Settings {
     pub shot_crop: bool,
 
     pub stitch: crate::stitch::Options,
+    /// "Find stitchable scenes" also stitches each pan to confirm it.
+    pub scene_scan_thorough: bool,
 
     // Clip
     pub clip_anime4k: crate::export::anime4k::Options,
@@ -181,6 +183,7 @@ impl Default for Settings {
             shot_subs: SubMode::Burned,
             shot_crop: false,
             stitch: crate::stitch::Options::default(),
+            scene_scan_thorough: false,
             clip_anime4k: Default::default(),
             clip_format: ClipFormat::Webm,
             clip_stream_copy: false,

@@ -102,6 +102,28 @@ enough new image, normally around 8% of a frame dimension, and includes the endp
 it adds coverage. Duplicate positions add no coverage. The analysis is capped at 1,000
 samples and the native selection at 96 frames.
 
+## Searching a whole video
+
+[`scan`](../../src/stitch/scan.rs) applies the same discovery to a whole episode in one
+streaming pass. FFmpeg decodes small RGB samples on the analysis grid; each is converted
+to grayscale for matching and kept at half size for a rough panorama. Motion between
+neighbours, including the slow-pan baseline, is measured as the samples arrive. Every 32
+samples, `settled` runs the region walk over the part not yet settled and hands over the
+pans that later samples can no longer change: those ending more than a margin before the
+newest sample (the pause limit, the slow-pan baseline and the speed lookahead). A pan
+that keeps going for 60 seconds is settled as it is. Settled samples are dropped, so
+memory holds one pan at most rather than the episode. A unit test checks that any
+chunking settles exactly the pans of a single pass.
+
+A pan is listed when it reveals at least 15% of a frame, solves to positions, and selects
+at least two frames. Its time range is snapped to source frames: the FPS filter gives a
+sample the latest source frame before the midpoint to the next sample, which may be a
+frame after the nominal sample time, so the nominal time can still show the previous shot.
+A thorough search then runs the normal stitch (`run`) on each listed range in time order
+and reports whether it succeeded. That pass waits until decoding has finished, because the
+decoder pipe times out when it is not read for two minutes. The search runs on its own
+thread rather than the export worker, so stitching a found scene does not wait for it.
+
 ## Native decode and alignment
 
 The [decoder](../../src/stitch/decode.rs) uses the same FFmpeg FPS filter grid in the

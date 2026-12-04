@@ -8,6 +8,7 @@ mod motion;
 mod planes;
 mod png;
 mod psd;
+pub mod scan;
 mod solve;
 #[cfg(test)]
 mod tests;

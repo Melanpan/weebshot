@@ -7,6 +7,7 @@ mod dock;
 mod docs;
 mod menu;
 mod options;
+mod scenes;
 mod settings_ui;
 pub mod shots;
 mod sidebar;
@@ -176,6 +177,7 @@ pub struct App {
     ui: UiState,
     sounds: Sounds,
     stitch: stitching::State,
+    scenes: scenes::State,
     clipboard: clipboard::State,
     /// Background still-image save.
     shot_rx: Option<crossbeam_channel::Receiver<Result<Vec<String>, String>>>,
@@ -340,6 +342,7 @@ impl App {
             },
             sounds: Sounds::new(),
             stitch: Default::default(),
+            scenes: Default::default(),
             clipboard: Default::default(),
             shot_rx: None,
             window_title: String::new(),
@@ -1307,7 +1310,7 @@ impl App {
         if self.is_image() && action.needs_video() {
             if matches!(
                 action,
-                AutoStitch | StitchSelection | ExportClip | CopyClip | ExportSubtitles
+                AutoStitch | StitchSelection | FindScenes | ExportClip | CopyClip | ExportSubtitles
             ) {
                 self.error(format!("{} needs a video", action.label()));
             }
@@ -1375,6 +1378,9 @@ impl App {
                     .set_sub_visibility(self.settings.show_subs_preview);
             }
             Action::PrevSubtitle => self.player.sub_seek(false),
+            Action::PrevScene => self.step_scene(false),
+            Action::NextScene => self.step_scene(true),
+            Action::FindScenes => self.find_scenes(ctx),
             Action::NextSubtitle => self.player.sub_seek(true),
             Action::SetIn => self.set_in_at(self.player.time),
             Action::SetOut => self.set_out_at(self.player.time),
@@ -1703,6 +1709,9 @@ impl App {
         if let Some(progress) = self.stitch.progress() {
             tasks.push(("Auto Stitch", Some(progress)));
         }
+        if let Some(progress) = self.scenes.progress() {
+            tasks.push(("Finding stitchable scenes", Some(progress)));
+        }
         if self.thumbs.as_ref().is_some_and(|t| t.busy()) {
             tasks.push(("Generating thumbnails", None));
         }
@@ -1768,6 +1777,7 @@ impl eframe::App for App {
         self.update_thumbs(&ctx);
         self.update_waveform(&ctx);
         self.poll_updater(&ctx);
+        self.poll_scenes();
         if self.script.is_none() {
             self.handle_input(&ctx);
         }
@@ -1789,6 +1799,7 @@ impl eframe::App for App {
                 self.settings.show_audio_lane,
                 self.settings.show_sub_lane,
                 self.timeline.sub_rows(),
+                self.scenes.has_lane(),
             );
             egui::Panel::bottom("timeline")
                 .resizable(true)

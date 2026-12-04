@@ -27,6 +27,38 @@ Mark **In** ([I](key:SetIn)) and **Out** ([O](key:SetOut)) around the pan, then 
 **Stitch Selection**. Stitching stays inside that range. Use this when automatic
 discovery misses the intended section or you want only part of a pan.
 
+## Finding stitchable scenes
+
+To see where an episode has pans worth stitching, open the **Stitch** tab and choose
+**Search whole video** under **Find stitchable scenes**, or press
+[Ctrl+Shift+S](key:FindScenes). It is also under **Export → Find stitchable scenes…**.
+The search runs in the background on its own, so you can keep working and even stitch
+scenes it has already found. **Cancel** stops it and keeps what it found so far.
+
+- **Quick** finds camera pans from motion alone. It takes about a minute for an episode,
+  mostly decoding. Some of what it lists won't stitch: scrolling credits, zooms, or a
+  character changing pose while the camera moves.
+- **Thorough** also stitches each pan it finds, one after another, and lists only those
+  that succeed, with the output size, frame count and confidence. Expect a few minutes
+  per episode. **Show … that could not be stitched** lists the others; hover the red
+  note to read why.
+
+Each scene is listed with its time range, direction, length and how many frames of
+artwork it reveals (*1.7× frame* is a stitch 1.7 frames wide or tall). The picture is
+a rough panorama put together from the small analysis frames, or the real result once a
+thorough search has stitched it. Hover it for a larger view. Sort the list in time order
+or largest first.
+
+- **Click a scene** to go to it; the timeline zooms to its range.
+- **Stitch** marks the scene as In/Out and runs **Stitch Selection** ([Alt+Shift+S](key:StitchSelection)).
+- **Mark In/Out** only marks it, so you can adjust the range first.
+
+The scenes also appear as blocks in a **Pans** lane on the timeline: click one to go to
+it, double-click to mark it as In/Out, or right-click for **Stitch this scene…**.
+[Alt+↑](key:PrevScene) and [Alt+↓](key:NextScene) jump to the previous and next scene.
+Results stay until you open another file or search again. Moving In/Out edges snaps to
+scene edges as it does to subtitle lines.
+
 ## Preview and saving
 
 The preview header shows the output dimensions, selected frame count, camera

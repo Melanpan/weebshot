@@ -241,6 +241,9 @@ impl App {
         {
             self.pending.push(Action::StitchSelection);
         }
+        ui.add_space(4.0);
+        ui.separator();
+        self.scenes_ui(ui);
     }
 
     pub(super) fn stitch_settings(&mut self, ui: &mut egui::Ui, discovery: bool) {

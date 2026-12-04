@@ -23,6 +23,8 @@ pub enum Action {
     SeekForwardBig,
     PrevSubtitle,
     NextSubtitle,
+    PrevScene,
+    NextScene,
     ShuttleBack,
     ShuttleStop,
     ShuttleForward,
@@ -41,6 +43,7 @@ pub enum Action {
     ScreenshotClean,
     AutoStitch,
     StitchSelection,
+    FindScenes,
     ExportClip,
     CopyScreenshot,
     CopyClip,
@@ -61,7 +64,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 53] = [
         Self::Open,
         Self::Close,
         Self::LoadSubtitle,
@@ -77,6 +80,8 @@ impl Action {
         Self::SeekForwardBig,
         Self::PrevSubtitle,
         Self::NextSubtitle,
+        Self::PrevScene,
+        Self::NextScene,
         Self::ShuttleBack,
         Self::ShuttleStop,
         Self::ShuttleForward,
@@ -95,6 +100,7 @@ impl Action {
         Self::ScreenshotClean,
         Self::AutoStitch,
         Self::StitchSelection,
+        Self::FindScenes,
         Self::ExportClip,
         Self::CopyScreenshot,
         Self::CopyClip,
@@ -131,6 +137,8 @@ impl Action {
             Self::SeekForwardBig => "Step forward (long)",
             Self::PrevSubtitle => "Previous subtitle line",
             Self::NextSubtitle => "Next subtitle line",
+            Self::PrevScene => "Previous stitchable scene",
+            Self::NextScene => "Next stitchable scene",
             Self::ShuttleBack => "Shuttle backwards (press again: faster)",
             Self::ShuttleStop => "Shuttle stop",
             Self::ShuttleForward => "Shuttle forwards (press again: faster)",
@@ -148,6 +156,7 @@ impl Action {
             Self::Screenshot => "Screenshot",
             Self::AutoStitch => "Auto Stitch",
             Self::StitchSelection => "Stitch Selection",
+            Self::FindScenes => "Find stitchable scenes",
             Self::ScreenshotClean => "Screenshot without subtitles",
             Self::ExportClip => "Export clip",
             Self::CopyScreenshot => "Copy screenshot to clipboard",
@@ -177,13 +186,15 @@ impl Action {
             }
             ViewZoomIn | ViewZoomOut | ViewZoomFit => "Preview",
             PlayPause | FrameBack | FrameForward | SeekBackSmall | SeekForwardSmall
-            | SeekBackBig | SeekForwardBig | PrevSubtitle | NextSubtitle | ShuttleBack
-            | ShuttleStop | ShuttleForward | ToggleSubtitles => "Playback",
+            | SeekBackBig | SeekForwardBig | PrevSubtitle | NextSubtitle | PrevScene
+            | NextScene | ShuttleBack | ShuttleStop | ShuttleForward | ToggleSubtitles => {
+                "Playback"
+            }
             SetIn | SetOut | MarkSubtitleLine | DeleteSubtitleLine | ClearInOut | GoToIn
             | GoToOut | PlayFromIn | PlayToOut | ToggleLoop => "Marking",
-            AutoStitch | StitchSelection | Screenshot | ScreenshotClean | ExportClip
-            | CopyScreenshot | CopyClip | CopyStitch | ExportSubtitles | AiRun | AiCopy
-            | AiPreview | AiPsd => "Export",
+            AutoStitch | StitchSelection | FindScenes | Screenshot | ScreenshotClean
+            | ExportClip | CopyScreenshot | CopyClip | CopyStitch | ExportSubtitles | AiRun
+            | AiCopy | AiPreview | AiPsd => "Export",
             ZoomIn | ZoomOut | ZoomFit => "Timeline",
         }
     }
@@ -203,6 +214,8 @@ impl Action {
                 | SeekForwardBig
                 | PrevSubtitle
                 | NextSubtitle
+                | PrevScene
+                | NextScene
                 | ShuttleBack
                 | ShuttleStop
                 | ShuttleForward
@@ -219,6 +232,7 @@ impl Action {
                 | ToggleLoop
                 | AutoStitch
                 | StitchSelection
+                | FindScenes
                 | ExportClip
                 | CopyClip
                 | ExportSubtitles
@@ -241,6 +255,8 @@ impl Action {
                 | SeekForwardBig
                 | PrevSubtitle
                 | NextSubtitle
+                | PrevScene
+                | NextScene
                 | ZoomIn
                 | ZoomOut
         )
@@ -346,6 +362,8 @@ pub fn default_binding(action: Action) -> Option<Binding> {
         SeekForwardBig => Binding::ctrl(Key::ArrowRight),
         PrevSubtitle => Binding::key(Key::ArrowUp),
         NextSubtitle => Binding::key(Key::ArrowDown),
+        PrevScene => Binding::alt(Key::ArrowUp),
+        NextScene => Binding::alt(Key::ArrowDown),
         ShuttleBack => Binding::key(Key::J),
         ShuttleStop => Binding::key(Key::K),
         ShuttleForward => Binding::key(Key::L),
@@ -366,6 +384,10 @@ pub fn default_binding(action: Action) -> Option<Binding> {
         StitchSelection => Binding {
             shift: true,
             ..Binding::alt(Key::S)
+        },
+        FindScenes => Binding {
+            shift: true,
+            ..Binding::ctrl(Key::S)
         },
         ExportClip => Binding::key(Key::E),
         CopyScreenshot => Binding {

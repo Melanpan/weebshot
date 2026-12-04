@@ -7,6 +7,9 @@
 - **Ruler** — time labels. Zoomed in far enough, labels switch to frame numbers (`f10334`).
 - **V1** — the video as a strip of thumbnails. Chapter markers (e.g. *Opening*, *Part A*) are drawn
   in purple with their names.
+- **Pans** — camera pans found by [Find stitchable scenes](stitching.md), once you have
+  searched. Click a block to go to it, double-click to mark it as In/Out, right-click to
+  stitch it.
 - **A1** — the waveform of the selected audio track: handy for finding where a line starts or a
   beat hits. It's read in the background after opening a file (and again when you switch audio
   tracks); turn it off with the *Audio* checkbox above the timeline.

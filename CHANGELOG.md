@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### New
+
+- **Find stitchable scenes.** The Stitch tab can search a whole episode for camera pans
+  (**Ctrl+Shift+S**). Each one is listed with a rough panorama, and shown in a
+  new *Pans* lane on the timeline; one click marks it as In/Out and stitches it. A quick search
+  takes about a minute per episode. A thorough one also stitches every pan and lists only
+  those that work. **Alt+↑**/**Alt+↓** jump between scenes.
+
 ### Fixes
 
 - **Subtitle lines that start before the visible part of the timeline covered the lane label**,

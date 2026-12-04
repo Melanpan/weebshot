@@ -103,6 +103,8 @@ impl App {
                     ui.separator();
                     self.menu_item(ui, Action::PrevSubtitle, "Previous subtitle line", loaded);
                     self.menu_item(ui, Action::NextSubtitle, "Next subtitle line", loaded);
+                    self.menu_item(ui, Action::PrevScene, "Previous stitchable scene", loaded);
+                    self.menu_item(ui, Action::NextScene, "Next stitchable scene", loaded);
                     ui.separator();
                     for (kind, label) in [
                         (TrackKind::Audio, "Audio track"),
@@ -124,6 +126,7 @@ impl App {
                     "Stitch Selection…",
                     loaded && self.in_point.is_some() && self.out_point.is_some(),
                 );
+                self.menu_item(ui, Action::FindScenes, "Find stitchable scenes…", loaded);
                 self.menu_item(ui, Action::ExportClip, "Export clip", loaded);
                 self.menu_item(
                     ui,

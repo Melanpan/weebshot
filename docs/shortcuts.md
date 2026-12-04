@@ -26,6 +26,8 @@ Default bindings. Every one can be changed in *Options → Shortcuts*; the help 
 | Step forward (long) | `Ctrl+→` |
 | Previous subtitle line | `↑` |
 | Next subtitle line | `↓` |
+| Previous stitchable scene | `Alt+↑` |
+| Next stitchable scene | `Alt+↓` |
 | Shuttle backwards (press again: faster) | `J` |
 | Shuttle stop | `K` |
 | Shuttle forwards (press again: faster) | `L` |
@@ -54,6 +56,7 @@ Default bindings. Every one can be changed in *Options → Shortcuts*; the help 
 | Screenshot without subtitles | `Ctrl+S` |
 | Auto Stitch | `Shift+S` |
 | Stitch Selection | `Alt+Shift+S` |
+| Find stitchable scenes | `Ctrl+Shift+S` |
 | Export clip | `E` |
 | Copy screenshot to clipboard | `Ctrl+Shift+C` |
 | Export clip and copy to clipboard | `Shift+E` |

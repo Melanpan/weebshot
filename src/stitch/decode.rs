@@ -172,6 +172,55 @@ pub fn samples(
     cancel: &AtomicBool,
     mut receive: impl FnMut(GrayImage) -> Result<()>,
 ) -> Result<()> {
+    raw_samples(
+        ffmpeg,
+        input,
+        (start, end),
+        fps,
+        size,
+        "gray",
+        cancel,
+        |bytes| receive(GrayImage::from_raw(size.0, size.1, bytes).unwrap()),
+    )
+}
+
+/// Colour analysis samples on the same grid as `samples`, for a scan that also
+/// shows what it found.
+#[allow(clippy::too_many_arguments)]
+pub fn rgb_samples(
+    ffmpeg: &Path,
+    input: &Path,
+    start: f64,
+    end: f64,
+    fps: f64,
+    size: (u32, u32),
+    cancel: &AtomicBool,
+    mut receive: impl FnMut(RgbImage) -> Result<()>,
+) -> Result<()> {
+    raw_samples(
+        ffmpeg,
+        input,
+        (start, end),
+        fps,
+        size,
+        "rgb24",
+        cancel,
+        |bytes| receive(RgbImage::from_raw(size.0, size.1, bytes).unwrap()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn raw_samples(
+    ffmpeg: &Path,
+    input: &Path,
+    (start, end): (f64, f64),
+    fps: f64,
+    size: (u32, u32),
+    pix_fmt: &str,
+    cancel: &AtomicBool,
+    mut receive: impl FnMut(Vec<u8>) -> Result<()>,
+) -> Result<()> {
+    let channels = if pix_fmt == "gray" { 1 } else { 3 };
     let mut args = base(input, start);
     args.extend([
         "-t".into(),
@@ -184,12 +233,12 @@ pub fn samples(
     ]);
     args.extend(
         [
-            "-threads", "1", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1",
+            "-threads", "1", "-f", "rawvideo", "-pix_fmt", pix_fmt, "pipe:1",
         ]
         .map(str::to_owned),
     );
     pipe(ffmpeg, &args, cancel, |r| {
-        let mut bytes = vec![0; (size.0 * size.1) as usize];
+        let mut bytes = vec![0; (size.0 * size.1 * channels) as usize];
         loop {
             check_cancel(cancel)?;
             // Read one byte separately to distinguish clean EOF from a truncated frame.
@@ -197,7 +246,7 @@ pub fn samples(
                 break;
             }
             r.read_exact(&mut bytes[1..])?;
-            receive(GrayImage::from_raw(size.0, size.1, bytes.clone()).unwrap())?;
+            receive(bytes.clone())?;
         }
         Ok(())
     })

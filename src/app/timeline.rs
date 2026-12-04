@@ -16,14 +16,16 @@ const RULER_H: f32 = 22.0;
 const VIDEO_H: f32 = 58.0;
 const SUBS_H: f32 = 26.0;
 const AUDIO_H: f32 = 36.0;
+const SCENES_H: f32 = 22.0;
 /// Header row (zoom buttons, lane toggles) plus panel margins.
 const HEADER_H: f32 = 34.0;
 
 /// Panel height that fits the visible lanes exactly, with no empty space below them.
-pub fn fitted_height(show_audio: bool, show_subs: bool, sub_rows: usize) -> f32 {
+pub fn fitted_height(show_audio: bool, show_subs: bool, sub_rows: usize, show_scenes: bool) -> f32 {
     HEADER_H
         + RULER_H
         + VIDEO_H
+        + if show_scenes { SCENES_H } else { 0.0 }
         + if show_audio { AUDIO_H } else { 0.0 }
         + if show_subs {
             SUBS_H * sub_rows as f32
@@ -241,8 +243,31 @@ impl TimelineState {
     }
 }
 
+/// How far a found scene got in a scan; colours its block.
+#[derive(Clone, Copy, PartialEq)]
+pub enum SceneState {
+    Found,
+    Pending,
+    Passed,
+    Failed,
+}
+
+/// A stitchable scene from "Find stitchable scenes", as a block in its lane.
+pub struct SceneMark {
+    pub index: usize,
+    pub start: f64,
+    pub end: f64,
+    pub label: String,
+    pub state: SceneState,
+    pub texture: (egui::TextureId, egui::Vec2),
+    pub selected: bool,
+}
+
 pub enum Event {
     StitchSelection,
+    SelectScene(usize),
+    MarkScene(usize),
+    StitchScene(usize),
     Seek {
         t: f64,
         exact: bool,
@@ -265,6 +290,8 @@ struct Data<'a> {
     in_point: Option<f64>,
     out_point: Option<f64>,
     chapters: &'a [(f64, String)],
+    /// Scenes from the last scan; `None` hides their lane.
+    scenes: Option<&'a [SceneMark]>,
     cues: Option<&'a [Cue]>,
     cues_loading: bool,
     has_sub_track: bool,
@@ -503,7 +530,9 @@ fn show(ui: &mut egui::Ui, st: &mut TimelineState, d: &Data) -> Vec<Event> {
         .unwrap_or_default();
     st.sub_rows = if cue_row.contains(&1) { 2 } else { 1 };
     let subs_h = SUBS_H * st.sub_rows as f32;
-    let lanes_h = RULER_H + VIDEO_H + audio_h + if d.show_sub_lane { subs_h } else { 0.0 };
+    let scenes_h = if d.scenes.is_some() { SCENES_H } else { 0.0 };
+    let lanes_h =
+        RULER_H + VIDEO_H + scenes_h + audio_h + if d.show_sub_lane { subs_h } else { 0.0 };
     let size = vec2(
         ui.available_width(),
         ui.available_height().max(lanes_h + 4.0),
@@ -541,8 +570,12 @@ fn show(ui: &mut egui::Ui, st: &mut TimelineState, d: &Data) -> Vec<Event> {
         pos2(track.left(), ruler.bottom()),
         vec2(track.width(), VIDEO_H),
     );
-    let audio = Rect::from_min_size(
+    let pans = Rect::from_min_size(
         pos2(track.left(), video.bottom()),
+        vec2(track.width(), scenes_h),
+    );
+    let audio = Rect::from_min_size(
+        pos2(track.left(), pans.bottom()),
         vec2(track.width(), audio_h),
     );
     let subs = Rect::from_min_size(
@@ -576,6 +609,10 @@ fn show(ui: &mut egui::Ui, st: &mut TimelineState, d: &Data) -> Vec<Event> {
         );
     };
     label(video.center().y, "V1");
+    if d.scenes.is_some() {
+        label(pans.center().y, "Pans");
+        painter.hline(track.x_range(), pans.top(), Stroke::new(1.0, p.bg1));
+    }
     if d.show_audio_lane {
         label(audio.center().y, "A1");
         painter.hline(track.x_range(), audio.top(), Stroke::new(1.0, p.bg1));
@@ -668,11 +705,62 @@ fn show(ui: &mut egui::Ui, st: &mut TimelineState, d: &Data) -> Vec<Event> {
         }
     }
 
+    // Stitchable scenes
+    let hover = resp.hover_pos();
+    let mut hovered_scene: Option<&SceneMark> = None;
+    for scene in d.scenes.unwrap_or(&[]) {
+        if scene.end < vs || scene.start > vs + span {
+            continue;
+        }
+        let r = Rect::from_x_y_ranges(x_of(scene.start)..=x_of(scene.end), pans.y_range())
+            .shrink2(vec2(0.0, 3.0));
+        let r = if r.width() < 3.0 {
+            r.expand2(vec2(1.5, 0.0))
+        } else {
+            r
+        }
+        .intersect(track);
+        if !r.is_positive() {
+            continue;
+        }
+        let is_hovered = hover.is_some_and(|h| r.contains(h));
+        if is_hovered {
+            hovered_scene = Some(scene);
+        }
+        let color = match scene.state {
+            SceneState::Found => p.accent,
+            SceneState::Pending => p.fg_dim,
+            SceneState::Passed => p.ok,
+            SceneState::Failed => p.error,
+        };
+        let alpha = match (scene.state, is_hovered) {
+            (SceneState::Failed, _) => 0.35,
+            (_, true) => 0.95,
+            _ => 0.7,
+        };
+        painter.rect_filled(r, 2.0, color.gamma_multiply(alpha));
+        if scene.selected {
+            painter.rect_stroke(r, 2.0, Stroke::new(2.0, p.marker), egui::StrokeKind::Inside);
+        }
+        if r.width() > 34.0 {
+            painter.with_clip_rect(r.shrink(2.0)).text(
+                pos2(r.left() + 4.0, r.center().y),
+                Align2::LEFT_CENTER,
+                &scene.label,
+                FontId::proportional(11.0),
+                if p.dark {
+                    Color32::BLACK
+                } else {
+                    Color32::WHITE
+                },
+            );
+        }
+    }
+
     // Subtitle lane
     let mut hovered_cue: Option<&Cue> = None;
     let mut hovered_idx: Option<usize> = None;
     let mut cue_rects: Vec<(usize, Rect)> = Vec::new();
-    let hover = resp.hover_pos();
     if d.show_sub_lane {
         match d.cues {
             Some(cues) => {
@@ -891,7 +979,13 @@ fn show(ui: &mut egui::Ui, st: &mut TimelineState, d: &Data) -> Vec<Event> {
             .iter()
             .filter(|c| c.end >= vs && c.start <= vs + span)
             .flat_map(|c| [c.start, c.end])
-            .chain(d.chapters.iter().map(|(t, _)| *t));
+            .chain(d.chapters.iter().map(|(t, _)| *t))
+            .chain(
+                d.scenes
+                    .unwrap_or(&[])
+                    .iter()
+                    .flat_map(|s| [s.start, s.end]),
+            );
         candidates
             .map(|c| (c, (x_of(c) - x).abs()))
             .filter(|(_, dx)| *dx <= 7.0)
@@ -1073,29 +1167,35 @@ fn show(ui: &mut egui::Ui, st: &mut TimelineState, d: &Data) -> Vec<Event> {
         if resp.double_clicked() {
             if let Some(cue) = hovered_cue {
                 events.push(Event::SetRange(cue.start, cue.end));
+            } else if let Some(scene) = hovered_scene {
+                events.push(Event::MarkScene(scene.index));
             }
         } else if resp.clicked()
             && let Some(pos) = resp.interact_pointer_pos()
             && track.contains(pos)
         {
-            match hovered_cue {
-                Some(cue) if ctrl => {
-                    st.selected_cue = hovered_idx;
-                    events.push(Event::PlayRange(cue.start, cue.end));
-                }
-                Some(cue) => {
-                    st.selected_cue = hovered_idx;
-                    events.push(Event::Seek {
-                        t: cue.start,
-                        exact: true,
-                    });
-                }
-                None => {
-                    st.selected_cue = None;
-                    events.push(Event::Seek {
-                        t: snap(t_of(pos.x)),
-                        exact: true,
-                    });
+            if let Some(scene) = hovered_scene {
+                events.push(Event::SelectScene(scene.index));
+            } else {
+                match hovered_cue {
+                    Some(cue) if ctrl => {
+                        st.selected_cue = hovered_idx;
+                        events.push(Event::PlayRange(cue.start, cue.end));
+                    }
+                    Some(cue) => {
+                        st.selected_cue = hovered_idx;
+                        events.push(Event::Seek {
+                            t: cue.start,
+                            exact: true,
+                        });
+                    }
+                    None => {
+                        st.selected_cue = None;
+                        events.push(Event::Seek {
+                            t: snap(t_of(pos.x)),
+                            exact: true,
+                        });
+                    }
                 }
             }
         }
@@ -1131,7 +1231,28 @@ fn show(ui: &mut egui::Ui, st: &mut TimelineState, d: &Data) -> Vec<Event> {
                     .monospace()
                     .small(),
             );
-            if let Some(cue) = hovered_cue {
+            if let Some(scene) = hovered_scene {
+                ui.add_space(2.0);
+                ui.label(RichText::new(&scene.label).strong());
+                ui.label(
+                    RichText::new(format!(
+                        "{} → {}  ({:.2}s)",
+                        fmt_time(scene.start),
+                        fmt_time(scene.end),
+                        scene.end - scene.start
+                    ))
+                    .weak()
+                    .small(),
+                );
+                let (id, size) = scene.texture;
+                let k = (300.0 / size.x.max(1.0)).min(200.0 / size.y.max(1.0));
+                ui.add(egui::Image::new((id, size * k)));
+                ui.label(
+                    RichText::new("Click: select and go to this scene\nDouble-click: mark as In/Out\nRight-click: stitch it")
+                        .weak()
+                        .small(),
+                );
+            } else if let Some(cue) = hovered_cue {
                 ui.add_space(2.0);
                 ui.add(egui::Label::new(RichText::new(&cue.text).strong()).wrap());
                 ui.label(
@@ -1194,6 +1315,19 @@ fn show(ui: &mut egui::Ui, st: &mut TimelineState, d: &Data) -> Vec<Event> {
             && ui.button("Mark this subtitle line").clicked()
         {
             events.push(Event::SetRange(cue.start, cue.end));
+        }
+        let menu_scene = d
+            .scenes
+            .unwrap_or(&[])
+            .iter()
+            .find(|s| s.start <= t && t <= s.end);
+        if let Some(scene) = menu_scene {
+            if ui.button("Mark this scene").clicked() {
+                events.push(Event::MarkScene(scene.index));
+            }
+            if ui.button("Stitch this scene…").clicked() {
+                events.push(Event::StitchScene(scene.index));
+            }
         }
         if let Some((idx, cue)) = menu_cue {
             if ui.button("Edit text…").clicked() {
@@ -1272,7 +1406,9 @@ impl App {
             return;
         }
 
+        let scenes = self.scene_marks(&ui.ctx().clone());
         let data = Data {
+            scenes: scenes.as_deref(),
             time: self.player.time,
             duration,
             fps: self.player.fps,
@@ -1306,6 +1442,12 @@ impl App {
                 Event::SetRange(a, b) => self.set_range(a, b),
                 Event::PlayRange(a, b) => self.play_range(a, b),
                 Event::StitchSelection => self.pending.push(Action::StitchSelection),
+                Event::SelectScene(i) => {
+                    self.select_scene(i, false);
+                    self.scenes.scroll = true;
+                }
+                Event::MarkScene(i) => self.mark_scene(i),
+                Event::StitchScene(i) => self.stitch_scene(i),
                 Event::Clear => self.pending.push(Action::ClearInOut),
                 Event::DeleteCue(idx) => self.delete_cue(idx),
                 Event::EditCueText(idx, text) => self.set_cue_text(idx, text),
