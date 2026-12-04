@@ -102,3 +102,33 @@ def stitch(client,directory):
     assert 0<=result["range_seconds"][0]<result["range_seconds"][1]<=3,result
     assert isinstance(result["warning"],str),result
     client.tool("media_close",{"replace_selection":True})
+
+
+def find_scenes(client,directory):
+    """A whole-video scene search finds the pan after a static shot, and a thorough one stitches it."""
+    still=directory/"scan-source.png"
+    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","mandelbrot=s=960x360","-frames:v","1",str(still)],check=True)
+    video=directory/"scan.mkv"
+    # Two seconds of a static test card, then a three-second rightward pan.
+    subprocess.run(["ffmpeg","-v","error","-f","lavfi","-i","testsrc2=s=480x270:r=8:d=2","-loop","1","-r","8","-t","3","-i",str(still),
+                    "-filter_complex","[1:v]crop=480:270:'min(t*160,480)':45,setsar=1[pan];[0:v]setsar=1[card];[card][pan]concat=n=2:v=1[v]",
+                    "-map","[v]","-c:v","ffv1",str(video)],check=True)
+    client.tool("media_open",{"path":str(video),"replace_selection":True})
+    client.tool("stitch_find_scenes",{"in_seconds":1},error=True)
+    quick=client.wait_job(client.tool("stitch_find_scenes",{}),timeout=60)
+    assert quick["kind"]=="stitch_scan" and quick["scene_count"]==len(quick["scenes"])>=1,quick
+    pan=max(quick["scenes"],key=lambda s:s["size_frames"])
+    assert pan["direction"]=="Right" and pan["check"]=="unchecked",pan
+    assert 1.5<=pan["start_seconds"]<pan["end_seconds"]<=5.2 and pan["size_frames"]>1.5,pan
+    result=client.rpc("tools/call",{"name":"jobs_get","arguments":{"job_id":quick["job_id"],"preview":True}})
+    image=next(c for c in result["result"]["content"] if c["type"]=="image")
+    assert image["mimeType"]=="image/jpeg" and base64.b64decode(image["data"]).startswith(b"\xff\xd8"),result
+    thorough=client.wait_job(client.tool("stitch_find_scenes",{"thorough":True}),timeout=120)
+    stitched=[s for s in thorough["scenes"] if s["check"]=="stitched"]
+    assert stitched and stitched[0]["stitch"]["dimensions"][1]==270,thorough
+    # One search at a time; a running one can be cancelled.
+    running=client.tool("stitch_find_scenes",{"thorough":True})
+    client.tool("stitch_find_scenes",{},error=True)
+    client.tool("jobs_cancel",{"job_id":running["job_id"]})
+    client.wait_job(running,"cancelled")
+    client.tool("media_close",{"replace_selection":True})

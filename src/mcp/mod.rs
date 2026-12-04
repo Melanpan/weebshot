@@ -4,6 +4,7 @@ pub mod identifiers;
 mod inspection;
 pub mod ipc;
 mod reports;
+mod scenes;
 pub mod service;
 #[cfg(test)]
 mod tests;
@@ -159,12 +160,17 @@ impl ServerHandler for Server {
         };
         let result = match result {
             Ok(Ok(mut value)) => {
-                let preview = value
-                    .as_object_mut()
-                    .and_then(|v| v.remove("preview_base64"));
+                let object = value.as_object_mut();
+                let (preview, mime) = match object {
+                    Some(v) => (v.remove("preview_base64"), v.remove("preview_mime")),
+                    None => (None, None),
+                };
+                let mime = mime
+                    .and_then(|m| m.as_str().map(str::to_owned))
+                    .unwrap_or_else(|| "image/png".into());
                 let mut result = CallToolResult::structured(value);
                 if let Some(data) = preview.and_then(|v| v.as_str().map(str::to_owned)) {
-                    result.content.push(ContentBlock::image(data, "image/png"));
+                    result.content.push(ContentBlock::image(data, mime));
                 }
                 result
             }

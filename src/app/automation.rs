@@ -177,7 +177,13 @@ impl App {
                             .as_deref()
                             .and_then(Path::file_name)
                             .map(|p| p.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| "MCP export".into()),
+                            .unwrap_or_else(|| {
+                                if state["kind"] == "stitch_scan" {
+                                    "MCP: find stitchable scenes".into()
+                                } else {
+                                    "MCP export".into()
+                                }
+                            }),
                         output,
                         details: Some("MCP".into()),
                         retry: None,

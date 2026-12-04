@@ -153,6 +153,12 @@ fn specs() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
             vec!["output"],
         ),
         (
+            "stitch_find_scenes",
+            "Search the whole video (or in_seconds..out_seconds) for camera pans that could be stitched, like the GUI's Stitch tab → Find stitchable scenes. Returns job_id; poll jobs_get. Its `scenes` grow while it runs: start_seconds/end_seconds (pass them to stitch_create as in_seconds/out_seconds), direction, size_frames (stitch width or height in frames) and check. Quick (default) finds pans from motion alone, about a minute per 24-minute episode; some will not stitch (credits, zooms, pose changes): check is \"unchecked\". thorough=true then stitches each pan, a few minutes per episode: check becomes \"stitched\" with stitch dimensions/frames/confidence, or \"failed\" with error. jobs_get preview=true returns a JPEG contact sheet of the panoramas found so far (up to 48, failed ones left out), each labelled with its start time. One search at a time; it writes no files.",
+            json!({"in_seconds":number,"out_seconds":number,"thorough":boolean}),
+            vec![],
+        ),
+        (
             "models_list",
             "List the optional AI models weebshot knows, with their task and whether they are installed. Models are installed in the GUI under Options → AI models (downloads of hundreds of MB are never started by automation).",
             json!({}),
@@ -172,7 +178,7 @@ fn specs() -> Vec<(&'static str, &'static str, Value, Vec<&'static str>)> {
         ),
         (
             "jobs_get",
-            "Read job progress/result. Completed Stitches include `stitch` details (covered range_seconds, frames, method, warning). Completed PNG frame folders include file_count and files (the first 1000 paths). preview=true returns at most 512px PNG for completed PNG/JPEG screenshots and PNG Stitches.",
+            "Read job progress/result. Scene searches (stitch_find_scenes) include `scenes`, updated while running. Completed Stitches include `stitch` details (covered range_seconds, frames, method, warning). Completed PNG frame folders include file_count and files (the first 1000 paths). preview=true returns at most 512px PNG for completed PNG/JPEG screenshots and PNG Stitches, and a scene search's contact sheet.",
             json!({"job_id":integer,"preview":boolean}),
             vec!["job_id"],
         ),

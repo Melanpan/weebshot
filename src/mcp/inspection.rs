@@ -778,6 +778,18 @@ impl Grid {
         json!({"x":left,"y":top,"width":width,"height":height})
     }
 }
+/// Up to `SCENE_SHEET_LIMIT` panoramas from `stitch_find_scenes`, each labelled
+/// with its start time, on the contact-sheet grid.
+pub(super) const SCENE_SHEET_LIMIT: usize = 48;
+pub(super) fn scene_sheet(tiles: &[(RgbImage, f64)]) -> Result<RgbImage> {
+    let count = tiles.len().clamp(1, SCENE_SHEET_LIMIT);
+    let columns = count.min(6) as u32;
+    let mut grid = Grid::new(count, columns, 240, 4.0 / 3.0, true, &Limits::default())?;
+    for (index, (image, start)) in tiles.iter().take(SCENE_SHEET_LIMIT).enumerate() {
+        grid.place(index, image, &timecode(*start));
+    }
+    Ok(grid.image)
+}
 fn sheet(
     ffmpeg: &Path,
     video: &Video,

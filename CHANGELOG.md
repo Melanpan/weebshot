@@ -9,6 +9,8 @@
   new *Pans* lane on the timeline; one click marks it as In/Out and stitches it. A quick search
   takes about a minute per episode. A thorough one also stitches every pan and lists only
   those that work. **Alt+↑**/**Alt+↓** jump between scenes.
+- **MCP: `stitch_find_scenes`** runs the same search for an agent. `jobs_get` lists the scenes as
+  they are found, and its preview shows their panoramas on one contact sheet.
 
 ### Fixes
 

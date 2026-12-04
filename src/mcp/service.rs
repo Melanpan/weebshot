@@ -198,6 +198,17 @@ impl Service {
     }
 }
 pub(super) fn preview(mut result: Value, image_job: bool) -> Result<Value> {
+    use base64::Engine as _;
+    if result["kind"] == "stitch_scan" {
+        // The scene search's contact sheet, as far as it has got.
+        if let Some(sheet) = result["scene_sheet"].as_str()
+            && let Ok(bytes) = std::fs::read(sheet)
+        {
+            result["preview_base64"] = json!(base64::prelude::BASE64_STANDARD.encode(bytes));
+            result["preview_mime"] = json!("image/jpeg");
+        }
+        return Ok(result);
+    }
     if !image_job || result["status"] != "done" {
         return Ok(result);
     }
@@ -213,7 +224,6 @@ pub(super) fn preview(mut result: Value, image_job: bool) -> Result<Value> {
         matches!(extension, Some("png" | "jpg" | "jpeg")),
         "Preview requires a completed PNG or JPEG image job"
     );
-    use base64::Engine as _;
     let image = image::open(path)?.thumbnail(512, 512);
     let mut data = std::io::Cursor::new(Vec::new());
     image.write_to(&mut data, image::ImageFormat::Png)?;
@@ -243,6 +253,6 @@ impl Drop for Service {
 pub fn is_submission(name: &str) -> bool {
     matches!(
         name,
-        "screenshot_extract" | "export_add" | "stitch_create" | "ai_run"
+        "screenshot_extract" | "export_add" | "stitch_create" | "stitch_find_scenes" | "ai_run"
     )
 }

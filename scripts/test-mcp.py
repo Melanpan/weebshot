@@ -197,7 +197,7 @@ def headless(binary, directory, video, env, log):
     client = Client(binary, ["--headless", "--mcp"], env, log)
     try:
         tools = client.rpc("tools/list", {})["result"]["tools"]
-        assert len(tools) == 31, len(tools)
+        assert len(tools) == 32, len(tools)
         assert all(t["inputSchema"]["additionalProperties"] is False for t in tools)
         client.tool("gui_get_state", error=True)
         client.tool("media_info", error=True)
@@ -300,9 +300,10 @@ def headless(binary, directory, video, env, log):
         still_image(client, directory, video)
         media_dir=directory/"media-checks"
         media_dir.mkdir()
-        from test_mcp_media import exercise, stitch
+        from test_mcp_media import exercise, stitch, find_scenes
         exercise(client,media_dir)
         stitch(client,media_dir)
+        find_scenes(client,media_dir)
         from test_mcp_reports import exercise as report
         report(client,log,rate_limit=True)
         client.close()
@@ -487,8 +488,9 @@ def gui(binary, directory, video, env, log):
         time.sleep(.15)
         client.wait_job(client.tool("screenshot_extract", {"output": str(directory/"gui.png")}))
         assert client.tool("gui_get_state")["jobs"]
-        from test_mcp_media import exercise
+        from test_mcp_media import exercise, find_scenes
         exercise(client,directory,gui=True)
+        find_scenes(client,directory)
         from test_mcp_reports import exercise as report
         report(client,log)
         client.tool("gui_prepare_export", {"media": str(video), "in_seconds": .5,

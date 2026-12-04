@@ -323,6 +323,14 @@ struct Job {
     image: bool,
     /// The output is a new folder of PNG frames rather than one file.
     folder: bool,
+    /// A `stitch_find_scenes` search, kept after it ends for its contact sheet.
+    search: Option<super::scenes::Search>,
+}
+impl Job {
+    /// Queued or running: still holds a worker, staging or a search.
+    fn active(&self) -> bool {
+        self.staging.is_some() || self.search.as_ref().is_some_and(|s| s.running())
+    }
 }
 pub struct Engine {
     pub media_revision: u64,
@@ -374,7 +382,7 @@ impl Engine {
             return Ok(());
         }
         ensure!(
-            !self.jobs.values().any(|j| j.staging.is_some()),
+            !self.jobs.values().any(Job::active),
             "Tool paths changed while automation jobs are active; wait for them to finish before submitting with the new tools"
         );
         if let Some(runner) = self.runner.take() {
@@ -456,6 +464,24 @@ impl Engine {
             .collect()
     }
     pub fn poll(&mut self) {
+        for job in self.jobs.values_mut() {
+            let Some(search) = &mut job.search else {
+                continue;
+            };
+            let Some(result) = search.update(&mut job.state) else {
+                continue;
+            };
+            let cancelled = job.cancel.load(Ordering::Relaxed);
+            job.state["progress"] = json!(1.0);
+            job.state["stage"] = Value::Null;
+            match result {
+                Ok(()) => job.state["status"] = json!("done"),
+                Err(e) => {
+                    job.state["status"] = json!(if cancelled { "cancelled" } else { "failed" });
+                    job.state["error"] = json!(e);
+                }
+            }
+        }
         let Some(events) = self.runner.as_ref().map(|r| r.events.clone()) else {
             return;
         };
@@ -594,7 +620,7 @@ impl Engine {
             "Session job limit reached; start a new session"
         );
         ensure!(
-            self.jobs.values().filter(|j| j.staging.is_some()).count() < self.queue_capacity,
+            self.jobs.values().filter(|j| j.active()).count() < self.queue_capacity,
             "Export queue full (capacity {} active/queued jobs); poll jobs_list or cancel a job before retrying",
             self.queue_capacity
         );
@@ -621,7 +647,7 @@ impl Engine {
             )
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        self.jobs.insert(id,Job {state:json!({"job_id":id,"status":"queued","progress":0.0,"destination":destination,"base_directory":base}),cancel:cancel.clone(),staging:Some(staging),destination,staged:staged.clone(),image,folder});
+        self.jobs.insert(id,Job {state:json!({"job_id":id,"status":"queued","progress":0.0,"destination":destination,"base_directory":base}),cancel:cancel.clone(),staging:Some(staging),destination,staged:staged.clone(),image,folder,search:None});
         Ok((id, staged, cancel))
     }
     fn reserve_outputs(
@@ -829,6 +855,7 @@ impl Engine {
             "screenshot_extract" => self.screenshot(a),
             "export_add" => self.export(a),
             "stitch_create" => self.stitch(a),
+            "stitch_find_scenes" => self.find_scenes(a),
             "ai_run" => self.ai_run(a),
             "models_list" => Ok(crate::models::list_json(&crate::models::store::root(
                 self.settings.models_dir.as_deref(),
@@ -840,7 +867,7 @@ impl Engine {
                 let id = a["job_id"].as_u64().unwrap();
                 let job = self.jobs.get_mut(&id).context("Unknown job_id")?;
                 if request.name == "jobs_cancel" {
-                    ensure!(job.staging.is_some(), "Job has already completed");
+                    ensure!(job.active(), "Job has already completed");
                     job.cancel.store(true, Ordering::Relaxed);
                     job.state["cancellation_requested"] = json!(true);
                 }
@@ -1097,6 +1124,55 @@ impl Engine {
         )?;
         self.runner().submit_stitch(id, job, cancel);
         Ok(self.submission_result(&[id], Vec::new()))
+    }
+    fn find_scenes(&mut self, a: &Value) -> Result<Value> {
+        let m = self.active_video()?;
+        let selected = match (a["in_seconds"].as_f64(), a["out_seconds"].as_f64()) {
+            (Some(s), Some(e)) => Some(range(s, e, m.duration)?),
+            (None, None) => None,
+            _ => {
+                bail!("Give both in_seconds and out_seconds, or neither to search the whole video")
+            }
+        };
+        let thorough = a["thorough"].as_bool().unwrap_or(false);
+        let job = crate::stitch::scan::ScanJob {
+            input: m.path.clone(),
+            duration: m.duration,
+            source_fps: m.fps,
+            range: selected,
+            options: self.settings.stitch.clone(),
+            thorough,
+        };
+        ensure!(
+            self.jobs.len() < 1000,
+            "Session job limit reached; start a new session"
+        );
+        if let Some((id, _)) = self
+            .jobs
+            .iter()
+            .find(|(_, j)| j.search.as_ref().is_some_and(|s| s.running()))
+        {
+            bail!("Scene search {id} is still running; wait for it or cancel it with jobs_cancel");
+        }
+        let id = self.next_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let search = super::scenes::Search::start(self.tools().ffmpeg, id, job, cancel.clone())?;
+        self.next_id += 1;
+        let state = json!({"job_id":id,"kind":"stitch_scan","status":"queued","progress":0.0,"thorough":thorough,"range_seconds":selected.map(|(s,e)|[s,e]),"scenes":[],"scene_count":0,"stitched_count":0});
+        self.jobs.insert(
+            id,
+            Job {
+                state,
+                cancel,
+                staging: None,
+                destination: PathBuf::new(),
+                staged: PathBuf::new(),
+                image: false,
+                folder: false,
+                search: Some(search),
+            },
+        );
+        Ok(json!({"job_id":id,"job_ids":[id],"kind":"stitch_scan","thorough":thorough}))
     }
     fn ai_run(&mut self, a: &Value) -> Result<Value> {
         use crate::export::infer::{self, Backend, Fill, Input, RangeOutput};
