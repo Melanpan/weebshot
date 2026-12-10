@@ -2741,9 +2741,10 @@ fn layered_planes_video_round_trip() {
     );
 }
 
-/// Every frame carries a different large overlay, so no pair passes the
-/// alignment checks. The stitch is refused unless forced; a forced result is
-/// marked as such and still follows the pan, and it never joins the next shot.
+/// Every frame carries a different overlay over most of the frame, so no pair
+/// passes the alignment checks, not even the looser limits for matches the
+/// analysis pass predicts. The stitch is refused unless forced; a forced result
+/// is marked as such and still follows the pan, and it never joins the next shot.
 #[test]
 fn forced_result_when_alignment_is_refused() {
     let ffmpeg = crate::export::find_tool("ffmpeg");
@@ -2768,9 +2769,9 @@ fn forced_result_when_alignment_is_refused() {
     let (w, h) = crop(&source, 0, 0).dimensions();
     for i in 0..24u32 {
         let mut frame = crop(&source, 20, 10 + i * 6);
-        // A "character" filling the middle of the frame that changes every frame.
-        for y in h / 5..h * 4 / 5 {
-            for x in w / 5..w * 4 / 5 {
+        // A "character" filling most of the frame that changes every frame.
+        for y in h / 10..h * 9 / 10 {
+            for x in w / 10..w * 9 / 10 {
                 let v = ((x * (7 + i) + y * (13 + 3 * i) + i * 97) % 256) as u8;
                 frame.put_pixel(x, y, Rgb([v, 255 - v, (v / 2).wrapping_add(i as u8 * 9)]));
             }

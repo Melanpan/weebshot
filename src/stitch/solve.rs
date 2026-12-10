@@ -142,6 +142,22 @@ struct Discovery {
     candidate: Option<Result<(usize, usize)>>,
 }
 
+/// A result that rests on a confirmed match (see `CONFIRMED_THRESHOLDS`) must
+/// add this much canvas area beyond one frame. Measured on the curated set:
+/// real pans held together by confirmed matches add 50% or more, while static
+/// shots they wrongly stitch add 4-21%.
+const CONFIRMED_MIN_GAIN: f64 = 0.3;
+
+/// Native match limits for a match that lands where the analysis pass predicted
+/// (see `align`). The usual native limits are `Options::native_thresholds`.
+const CONFIRMED_THRESHOLDS: motion::Thresholds = motion::Thresholds {
+    max_error: 16.0,
+    min_support: 0.5,
+    tile_error: 24.0,
+    min_detail: 1.8,
+    distance_penalty: 0.2,
+};
+
 /// Choose the search window and sampling rate, and the pan to attempt in it.
 /// The rate doubles while the candidate has unmatched pairs, and the window
 /// widens when the pan reaches its edge.
@@ -253,8 +269,25 @@ fn discover(
         // keeps its longest coherent run; the preview reports the shortening.
         let candidate = match candidate {
             Ok(_) if job.range.is_some() && bad => {
-                Ok(best_segment(motions, size, &options.thresholds)
-                    .unwrap_or((0, frames.len() - 1)))
+                let kept = best_segment(motions, size, &options.thresholds)
+                    .unwrap_or((0, frames.len() - 1));
+                let failed: Vec<_> = motions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| m.is_none_or(|m| !m.reliable(&options.thresholds)))
+                    .map(|(i, _)| i)
+                    .collect();
+                crate::log::log(
+                    crate::log::Level::Debug,
+                    "stitch",
+                    format!(
+                        "range at {fps} fps: pairs {failed:?} of {} do not match; keeping samples {}..={}",
+                        motions.len(),
+                        kept.0,
+                        kept.1
+                    ),
+                );
+                Ok(kept)
             }
             other => other,
         };
@@ -294,6 +327,8 @@ struct Aligned {
     unmatched: usize,
     /// Frames that matched in position but whose outlines differ.
     outlines_differ: usize,
+    /// Frames placed by a match only `CONFIRMED_THRESHOLDS` accept.
+    confirmed: Vec<bool>,
 }
 
 /// State shared by the stages of one attempt.
@@ -549,6 +584,47 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
         if selected.len() > MAX_SELECTED {
             bail!("Too many frames needed. Select a shorter range.");
         }
+        // A stitch that rests on confirmed matches must reveal a real pan: one
+        // such match is weak evidence, a chain of them is not. A small result
+        // is aligned again with the strict limits alone.
+        let mut aligned = self.align(lo, &positions, &selected, true)?;
+        let mut best = best_component(
+            &aligned.positions,
+            &aligned.groups,
+            native,
+            options.min_travel,
+        );
+        if let Some(chosen) = best {
+            let kept: Vec<_> = (0..selected.len())
+                .filter(|&n| aligned.groups[n] == chosen)
+                .collect();
+            let gain = {
+                let span = |f: fn(&Position) -> i32| {
+                    let v = kept.iter().map(|&n| f(&aligned.positions[n]));
+                    (v.clone().max().unwrap() - v.min().unwrap()) as f64
+                };
+                (span(|p| p.x) + native.0 as f64) * (span(|p| p.y) + native.1 as f64)
+                    / (native.0 as f64 * native.1 as f64)
+                    - 1.0
+            };
+            if kept.iter().any(|&n| aligned.confirmed[n]) && gain < CONFIRMED_MIN_GAIN {
+                crate::log::log(
+                    crate::log::Level::Debug,
+                    "stitch",
+                    format!(
+                        "confirmed matches reveal only {:.0}%; aligning with the strict limits",
+                        gain * 100.0
+                    ),
+                );
+                aligned = self.align(lo, &positions, &selected, false)?;
+                best = best_component(
+                    &aligned.positions,
+                    &aligned.groups,
+                    native,
+                    options.min_travel,
+                );
+            }
+        }
         let Aligned {
             positions: native_positions,
             groups,
@@ -556,9 +632,9 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
             thumbnails,
             unmatched,
             outlines_differ,
-        } = self.align(lo, &positions, &selected)?;
+            ..
+        } = aligned;
         let original_count = selected.len();
-        let best = best_component(&native_positions, &groups, native, options.min_travel);
         let Some(best) = best else {
             let error = if options.method == Method::Translation {
                 "The frames could not be aligned with a single shift per frame. Try Automatic or mark a shorter In/Out range."
@@ -582,6 +658,17 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
                 .with_context(|| format!("{error} What failed: {cause}"));
         };
         let keep: Vec<_> = (0..selected.len()).filter(|&n| groups[n] == best).collect();
+        if keep.len() < selected.len() {
+            crate::log::log(
+                crate::log::Level::Debug,
+                "stitch",
+                format!(
+                    "samples {lo}..={hi}: keeping group {best} ({} of {} frames), groups {groups:?}",
+                    keep.len(),
+                    selected.len()
+                ),
+            );
+        }
         let confidence = keep.iter().map(|&n| qualities[n]).fold(1.0f32, f32::min);
         let recipe = Recipe {
             frames: keep
@@ -619,7 +706,13 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
 
     /// Decode the selected frames at source resolution and place each against
     /// up to three earlier frames.
-    fn align(&self, lo: usize, positions: &[Position], selected: &[usize]) -> Result<Aligned> {
+    fn align(
+        &self,
+        lo: usize,
+        positions: &[Position],
+        selected: &[usize],
+        confirm: bool,
+    ) -> Result<Aligned> {
         let Self {
             ffmpeg,
             job,
@@ -635,6 +728,9 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
         } = *self;
         let sx = native.0 as f64 / size.0 as f64;
         let sy = native.1 as f64 / size.1 as f64;
+        // How far a native match may land from the analysis estimate and still
+        // count as confirmed by it: two analysis pixels plus rounding.
+        let agree = ((sx * 2.0).ceil() as i32 + 2, (sy * 2.0).ceil() as i32 + 2);
         let mut native_positions: Vec<Position> = Vec::new();
         // Keep at most three native grayscale reference frames. The oldest one still
         // overlapping by at least 60% anchors a direct high precision match.
@@ -647,6 +743,7 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
         let mut groups = Vec::new();
         let mut next_group = 0usize;
         let mut qualities = Vec::new();
+        let mut confirmed = Vec::new();
         let mut thumbnails = Vec::new();
         // Why unmatched frames failed, for the error message: no reference
         // matched at all, or one matched in position but its outlines differ.
@@ -683,11 +780,13 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
                 // The oldest reference limits drift, so a strong match there wins
                 // at once. Otherwise keep the best-agreeing acceptable reference:
                 // an old one is more likely to differ by animation.
-                let mut weaker: Option<(Position, f32, f32, usize)> = None;
+                let mut weaker: Option<(Position, f32, f32, usize, bool)> = None;
                 // Strong matches into other groups than the chosen one: the
                 // frame's position in each, which joins that group to this one.
                 let mut joins: Vec<(usize, Position)> = Vec::new();
                 let mut positioned = false;
+                // Placed or joined by a match only the confirmed limits accept.
+                let mut loose = false;
                 for (anchor, anchor_group, a) in &anchors {
                     if (matched && n > 0 && *anchor_group == group)
                         || joins.iter().any(|j| j.0 == *anchor_group)
@@ -715,7 +814,15 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
                         (sx.max(sy) * 10.0).ceil().clamp(8.0, 96.0) as i32,
                         &options.native_thresholds,
                     );
-                    let reliable = m.reliable(&options.native_thresholds);
+                    // A match where the analysis pass predicted it is confirmed by
+                    // two independent measurements, so it may carry more animation
+                    // (a character or credits over a quarter of the frame) than one
+                    // found elsewhere. The outline check below still applies.
+                    let predicted =
+                        (m.dx - delta.0).abs() <= agree.0 && (m.dy - delta.1).abs() <= agree.1;
+                    let strict = m.reliable(&options.native_thresholds);
+                    let reliable =
+                        strict || (confirm && predicted && m.reliable(&CONFIRMED_THRESHOLDS));
                     positioned |= reliable;
                     let evidence = if reliable {
                         a.edge_evidence(&prepared, m)
@@ -748,14 +855,16 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
                             (1.0 - m.error / 36.0) * m.support,
                             edge_agreement,
                             *anchor_group,
+                            !strict,
                         );
                         if edge_agreement >= strong {
                             if matched {
                                 joins.push((found.3, found.0));
                             } else {
-                                (pos, quality, _, group) = found;
+                                (pos, quality, _, group, _) = found;
                                 matched = true;
                             }
+                            loose |= found.4;
                             continue;
                         }
                         if !matched && weaker.is_none_or(|w| edge_agreement > w.2) {
@@ -764,7 +873,7 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
                     }
                 }
                 if !matched && let Some(found) = weaker {
-                    (pos, quality, _, group) = found;
+                    (pos, quality, _, group, loose) = found;
                     matched = true;
                 }
                 if !matched {
@@ -805,6 +914,7 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
                 }
                 groups.push(group);
                 qualities.push(quality);
+                confirmed.push(loose);
                 native_positions.push(pos);
                 if anchors.len() == 3 {
                     anchors.pop_front();
@@ -820,6 +930,7 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
             thumbnails,
             unmatched,
             outlines_differ,
+            confirmed,
         })
     }
 }
