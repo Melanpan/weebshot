@@ -142,11 +142,16 @@ struct Discovery {
     candidate: Option<Result<(usize, usize)>>,
 }
 
-/// A result that rests on a confirmed match (see `CONFIRMED_THRESHOLDS`) must
-/// add this much canvas area beyond one frame. Measured on the curated set:
-/// real pans held together by confirmed matches add 50% or more, while static
-/// shots they wrongly stitch add 4-21%.
+/// A result that rests on a confirmed match (see `CONFIRMED_THRESHOLDS` and
+/// `CONFIRMED_MIN_EDGES`) must add this much canvas area beyond one frame.
+/// Measured on the curated set: real pans held together by confirmed matches
+/// add 50% or more, while static shots they wrongly stitch add 4-21%.
 const CONFIRMED_MIN_GAIN: f64 = 0.3;
+
+/// Outline agreement needed by a match that passes the strict native limits and
+/// lands where the analysis pass predicted. Pose changes and parallax score
+/// below 0.2; a pan over a plain sky with characters walking in it scores 0.25-0.4.
+const CONFIRMED_MIN_EDGES: f32 = 0.25;
 
 /// Native match limits for a match that lands where the analysis pass predicted
 /// (see `align`). The usual native limits are `Options::native_thresholds`.
@@ -327,7 +332,8 @@ struct Aligned {
     unmatched: usize,
     /// Frames that matched in position but whose outlines differ.
     outlines_differ: usize,
-    /// Frames placed by a match only `CONFIRMED_THRESHOLDS` accept.
+    /// Frames placed by a match only the confirmed limits accept
+    /// (`CONFIRMED_THRESHOLDS`, `CONFIRMED_MIN_EDGES`).
     confirmed: Vec<bool>,
 }
 
@@ -835,7 +841,12 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
                     // needs outlines that clearly agree: a fade or a dark frame
                     // matches anything without them.
                     let bridges = groups.last() != Some(anchor_group);
-                    let accepted = edge_agreement >= options.min_edge_agreement
+                    let min_edges = if confirm && strict && predicted {
+                        CONFIRMED_MIN_EDGES.min(options.min_edge_agreement)
+                    } else {
+                        options.min_edge_agreement
+                    };
+                    let accepted = edge_agreement >= min_edges
                         && (!bridges || evidence.is_some_and(|e| e >= strong));
                     crate::log::log(
                         crate::log::Level::Debug,
@@ -855,7 +866,7 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
                             (1.0 - m.error / 36.0) * m.support,
                             edge_agreement,
                             *anchor_group,
-                            !strict,
+                            !strict || edge_agreement < options.min_edge_agreement,
                         );
                         if edge_agreement >= strong {
                             if matched {
