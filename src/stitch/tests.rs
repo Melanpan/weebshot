@@ -1930,49 +1930,132 @@ fn seam_mismatch(ffmpeg: &std::path::Path, out: &Output) -> Option<f32> {
     (!shares.is_empty()).then(|| shares.iter().sum::<f32>() / shares.len() as f32)
 }
 
-/// Benchmark over local footage. `WEEBSHOT_BENCH` names a list with one
-/// `path` or `path|in|out` per line. Every clip runs three ways: `range`
-/// (the whole window marked In/Out), `start` (Automatic with the playhead
-/// where it rests after opening the clip) and `mid` (Automatic from the
-/// window's midpoint). `WEEBSHOT_BENCH_OUT` receives `<line>-<mode>.png`
-/// previews and `results.tsv`.
+/// What a benchmark clip should produce, from the curated set's manifest.
+#[derive(Clone, Copy, PartialEq)]
+enum Expect {
+    Stitch,
+    Refuse,
+    /// Not decided yet: reported, not scored.
+    Unsure,
+    /// A plain list entry without expectations: reported, not scored.
+    Any,
+}
+
+/// Judges one benchmark result against its clip's expectation. `shot` is the
+/// shot in clip seconds, end exclusive (the next shot's first frame); `cut`
+/// says which of its ends is a hard cut rather than the scanner's estimate,
+/// which a stitch may rightly run past. Returns the verdict and, for a
+/// stitch, the share of the shot the stitch spans.
+fn bench_verdict(
+    expect: Expect,
+    ok: bool,
+    forced: bool,
+    range: (f64, f64),
+    shot: (f64, f64),
+    cut: (bool, bool),
+    fps: f64,
+) -> (&'static str, Option<f64>) {
+    let half = 0.5 / fps;
+    let last = shot.1 - 1.0 / fps;
+    let coverage = ok.then(|| {
+        let spanned = range.1.min(last) - range.0.max(shot.0);
+        (spanned / (last - shot.0).max(1.0 / fps)).clamp(0.0, 1.0)
+    });
+    let verdict = match (expect, ok) {
+        (Expect::Unsure | Expect::Any, true) => "OK",
+        (Expect::Unsure | Expect::Any, false) => "ERR",
+        (Expect::Refuse, false) => "PASS",
+        (Expect::Refuse, true) => "FALSE",
+        (Expect::Stitch, false) => "MISS",
+        (Expect::Stitch, true) if forced => "FORCED",
+        // A frame from a neighbouring shot got in.
+        (Expect::Stitch, true)
+            if (cut.0 && range.0 < shot.0 - half) || (cut.1 && range.1 > last + half) =>
+        {
+            "LEAK"
+        }
+        // Below half: shots often settle before the cut, so less is fine.
+        (Expect::Stitch, true) if coverage.unwrap() < 0.5 => "SHORT",
+        (Expect::Stitch, true) => "PASS",
+    };
+    (verdict, coverage)
+}
+
+#[test]
+fn bench_verdicts() {
+    let shot = (0.5, 4.5);
+    let cuts = (true, true);
+    let v = |expect, ok, range| bench_verdict(expect, ok, false, range, shot, cuts, 24.0).0;
+    assert_eq!(v(Expect::Stitch, true, (0.501, 4.459)), "PASS");
+    assert_eq!(v(Expect::Stitch, true, (0.501, 2.0)), "SHORT");
+    // The previous shot's last frame, and the next shot's first frame.
+    assert_eq!(v(Expect::Stitch, true, (0.459, 4.0)), "LEAK");
+    assert_eq!(v(Expect::Stitch, true, (0.501, 4.501)), "LEAK");
+    // Past an end the scanner estimated is not a leak.
+    let past = bench_verdict(
+        Expect::Stitch,
+        true,
+        false,
+        (0.4, 4.6),
+        shot,
+        (false, false),
+        24.0,
+    );
+    assert_eq!(past.0, "PASS");
+    assert_eq!(v(Expect::Stitch, false, (0.0, 0.0)), "MISS");
+    assert_eq!(v(Expect::Refuse, false, (0.0, 0.0)), "PASS");
+    assert_eq!(v(Expect::Refuse, true, (0.501, 4.0)), "FALSE");
+    assert_eq!(v(Expect::Unsure, true, (0.501, 4.0)), "OK");
+    let forced = bench_verdict(Expect::Stitch, true, true, (0.501, 4.459), shot, cuts, 24.0);
+    assert_eq!(forced.0, "FORCED");
+    let full = bench_verdict(
+        Expect::Stitch,
+        true,
+        false,
+        (0.501, 4.459),
+        shot,
+        cuts,
+        24.0,
+    );
+    assert!(full.1.unwrap() > 0.99);
+}
+
+/// Benchmark over local footage. `WEEBSHOT_BENCH` names either the curated
+/// set's `manifest.json` (see WEE-11) or a list with one `path` or
+/// `path|in|out` per line. Every clip runs three ways: `range` (the shot, or
+/// the whole window, marked In/Out), `start` (Automatic with the playhead on
+/// the shot's first frame; for a plain list, where it rests after opening the
+/// clip) and `mid` (Automatic from the shot's midpoint). `WEEBSHOT_BENCH_OUT`
+/// receives `<clip>-<mode>.png` previews and `results.tsv`.
+///
+/// With a manifest each result gets a verdict. Clips that should stitch:
+/// `PASS`, `SHORT` (spans under half the shot), `LEAK` (uses a frame of a
+/// neighbouring shot), `FORCED` or `MISS`. Clips that should be refused:
+/// `PASS` or `FALSE`. Undecided clips are reported, not scored.
 ///
 /// `WEEBSHOT_BENCH_BASELINE` names an earlier `results.tsv`; differences are
 /// printed as `DIFF` lines and, with `WEEBSHOT_BENCH_STRICT`, a result that
-/// was lost or whose seams got worse fails the test. Other switches:
-/// `WEEBSHOT_BENCH_ONLY=3,7` (line numbers), `WEEBSHOT_BENCH_MODES=start,mid`,
+/// was lost, lost its `PASS` or whose seams got worse fails the test. Other
+/// switches: `WEEBSHOT_BENCH_ONLY=3,7` (list positions or manifest ids),
+/// `WEEBSHOT_BENCH_MODES=start,mid`,
 /// `WEEBSHOT_BENCH_METHOD=layered|scale|translation`, `WEEBSHOT_BENCH_FORCE`,
-/// `WEEBSHOT_BENCH_JOBS` (parallel stitches, default half the cores).
+/// `WEEBSHOT_BENCH_FULL` (also keep each full-size PNG as `<clip>-<mode>.full.png`,
+/// e.g. for golden candidates), `WEEBSHOT_BENCH_JOBS` (parallel stitches,
+/// default half the cores).
 #[test]
 #[ignore = "requires WEEBSHOT_BENCH"]
 fn local_footage_benchmark() {
     use std::collections::{BTreeMap, VecDeque};
     use std::sync::Mutex;
-    let list = std::fs::read_to_string(std::env::var_os("WEEBSHOT_BENCH").unwrap()).unwrap();
+    let list_path = PathBuf::from(std::env::var_os("WEEBSHOT_BENCH").unwrap());
+    let list = std::fs::read_to_string(&list_path).unwrap();
     let out_dir = PathBuf::from(std::env::var_os("WEEBSHOT_BENCH_OUT").unwrap());
     std::fs::create_dir_all(&out_dir).unwrap();
     let ffmpeg = crate::export::find_tool("ffmpeg");
     let listed = |name: &str, value: &str| {
         std::env::var(name).map_or(true, |v| v.split(',').any(|k| k == value))
     };
-    struct Clip {
-        n: usize,
-        key: String,
-        input: PathBuf,
-        window: (f64, f64),
-        fps: f64,
-        duration: f64,
-    }
-    let mut clips = Vec::new();
-    for (n, line) in list.lines().filter(|l| !l.trim().is_empty()).enumerate() {
-        if !listed("WEEBSHOT_BENCH_ONLY", &n.to_string()) {
-            continue;
-        }
-        let mut parts = line.trim().split('|');
-        let input = PathBuf::from(parts.next().unwrap());
-        let window: Option<(f64, f64)> = parts
-            .next()
-            .map(|a| (a.parse().unwrap(), parts.next().unwrap().parse().unwrap()));
+    let probe = |input: &std::path::Path| -> (f64, f64) {
         let probe = std::process::Command::new("ffprobe")
             .args([
                 "-v",
@@ -1984,7 +2067,7 @@ fn local_footage_benchmark() {
                 "-of",
                 "csv=p=0",
             ])
-            .arg(&input)
+            .arg(input)
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&probe.stdout);
@@ -1992,8 +2075,85 @@ fn local_footage_benchmark() {
         let rate = lines.next().unwrap_or("24/1").trim_end_matches(',');
         let (a, b) = rate.split_once('/').unwrap_or((rate, "1"));
         let fps = a.parse::<f64>().unwrap() / b.parse::<f64>().unwrap();
-        let duration: f64 = lines.next().unwrap().trim().parse().unwrap();
+        (fps, lines.next().unwrap().trim().parse().unwrap())
+    };
+    struct Clip {
+        n: usize,
+        key: String,
+        input: PathBuf,
+        fps: f64,
+        duration: f64,
+        expect: Expect,
+        /// The shot in clip seconds, end exclusive.
+        shot: (f64, f64),
+        /// Which ends of the shot are hard cuts.
+        cut: (bool, bool),
+        /// Where `start` puts the playhead.
+        start: f64,
+    }
+    let mut clips = Vec::new();
+    let manifest = list_path.extension().is_some_and(|e| e == "json");
+    if manifest {
+        let root = list_path.parent().unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&list).unwrap();
+        for (n, entry) in manifest["clips"].as_array().unwrap().iter().enumerate() {
+            let id = entry["id"].as_str().unwrap();
+            let only = std::env::var("WEEBSHOT_BENCH_ONLY");
+            if only.is_ok_and(|v| !v.split(',').any(|k| k == id || k == n.to_string())) {
+                continue;
+            }
+            let input = root.join(entry["file"].as_str().unwrap());
+            let (fps, duration) = probe(&input);
+            let pair = |key: &str| {
+                let v = entry[key].as_array()?;
+                Some((v[0].as_f64()?, v[1].as_f64()?))
+            };
+            // Frame numbers use the manifest's exact rate; a VFR clip has times.
+            let shot = match (
+                pair("shot_frames"),
+                pair("source_frames"),
+                entry["fps"].as_f64(),
+            ) {
+                (Some(s), Some(w), Some(rate)) => ((s.0 - w.0) / rate, (s.1 - w.0) / rate),
+                _ => match (pair("shot_seconds"), pair("source_window"), pair("span")) {
+                    (Some(s), Some(w), _) => (s.0 - w.0, s.1 - w.0),
+                    (_, _, Some(span)) => span,
+                    _ => (0.0, duration),
+                },
+            };
+            clips.push(Clip {
+                n,
+                key: id.to_owned(),
+                input,
+                fps,
+                duration,
+                expect: match entry["expect"].as_str() {
+                    Some("stitch") => Expect::Stitch,
+                    Some("refuse") => Expect::Refuse,
+                    _ => Expect::Unsure,
+                },
+                shot,
+                cut: (
+                    entry["boundary"]["start"] == "cut",
+                    entry["boundary"]["end"] == "cut",
+                ),
+                start: shot.0 + 0.5 / fps,
+            });
+        }
+    }
+    let lines = list.lines().filter(|l| !manifest && !l.trim().is_empty());
+    for (n, line) in lines.enumerate() {
+        if !listed("WEEBSHOT_BENCH_ONLY", &n.to_string()) {
+            continue;
+        }
+        let mut parts = line.trim().split('|');
+        let input = PathBuf::from(parts.next().unwrap());
+        let window: Option<(f64, f64)> = parts
+            .next()
+            .map(|a| (a.parse().unwrap(), parts.next().unwrap().parse().unwrap()));
+        let (fps, duration) = probe(&input);
         let file = input.file_name().unwrap().to_string_lossy().into_owned();
+        let window_or_all = window.unwrap_or((0.0, duration));
         clips.push(Clip {
             n,
             key: match window {
@@ -2001,9 +2161,12 @@ fn local_footage_benchmark() {
                 None => file,
             },
             input,
-            window: window.unwrap_or((0.0, duration)),
             fps,
             duration,
+            expect: Expect::Any,
+            shot: window_or_all,
+            cut: (false, false),
+            start: window_or_all.0,
         });
     }
     const MODES: [&str; 3] = ["range", "start", "mid"];
@@ -2025,6 +2188,8 @@ fn local_footage_benchmark() {
         mismatch: Option<f32>,
         seconds: f32,
         message: String,
+        verdict: &'static str,
+        coverage: Option<f64>,
     }
     let rows: Mutex<BTreeMap<(usize, usize), Row>> = Mutex::new(BTreeMap::new());
     let jobs = std::env::var("WEEBSHOT_BENCH_JOBS")
@@ -2040,13 +2205,22 @@ fn local_footage_benchmark() {
                         break;
                     };
                     let clip = &clips[c];
-                    let (lo, hi) = clip.window;
+                    let (lo, hi) = clip.shot;
                     let m = MODES.iter().position(|k| *k == mode).unwrap();
                     let job = Job {
                         input: clip.input.clone(),
-                        playhead: if mode == "start" { lo } else { (lo + hi) / 2.0 },
+                        playhead: if mode == "start" {
+                            clip.start
+                        } else {
+                            (lo + hi) / 2.0
+                        },
                         duration: clip.duration,
-                        range: (mode == "range").then_some((lo, hi)),
+                        // A shot's end is the next shot's first frame.
+                        range: (mode == "range").then_some(if clip.expect == Expect::Any {
+                            (lo, hi)
+                        } else {
+                            (lo, hi - 0.5 / clip.fps)
+                        }),
                         source_fps: clip.fps,
                         options: Options {
                             method: match std::env::var("WEEBSHOT_BENCH_METHOD").as_deref() {
@@ -2063,11 +2237,22 @@ fn local_footage_benchmark() {
                     let id = 990000 + clip.n as u64 * 10 + m as u64;
                     let result = run(&ffmpeg, id, &job, &AtomicBool::new(false), |_, _| {});
                     let seconds = started.elapsed().as_secs_f32();
-                    let row = match result {
+                    let mut row = match result {
                         Ok(out) => {
+                            let name = match clip.expect {
+                                Expect::Any => format!("{}-{mode}", clip.n),
+                                _ => format!("{}-{mode}", clip.key),
+                            };
                             out.preview
-                                .save(out_dir.join(format!("{}-{mode}.png", clip.n)))
+                                .save(out_dir.join(format!("{name}.png")))
                                 .unwrap();
+                            if std::env::var_os("WEEBSHOT_BENCH_FULL").is_some() {
+                                std::fs::copy(
+                                    &out.artifact.0,
+                                    out_dir.join(format!("{name}.full.png")),
+                                )
+                                .unwrap();
+                            }
                             Row {
                                 ok: true,
                                 method: format!("{:?}", out.method),
@@ -2079,6 +2264,8 @@ fn local_footage_benchmark() {
                                 mismatch: seam_mismatch(&ffmpeg, &out),
                                 seconds,
                                 message: String::new(),
+                                verdict: "",
+                                coverage: None,
                             }
                         }
                         Err(error) => Row {
@@ -2092,8 +2279,19 @@ fn local_footage_benchmark() {
                             mismatch: None,
                             seconds,
                             message: format!("{error:#}").replace(['\t', '\n'], " "),
+                            verdict: "",
+                            coverage: None,
                         },
                     };
+                    (row.verdict, row.coverage) = bench_verdict(
+                        clip.expect,
+                        row.ok,
+                        row.forced,
+                        row.range,
+                        clip.shot,
+                        clip.cut,
+                        clip.fps,
+                    );
                     rows.lock().unwrap().insert((c, m), row);
                 }
             });
@@ -2101,12 +2299,18 @@ fn local_footage_benchmark() {
     });
     let rows = rows.into_inner().unwrap();
     let mut tsv = String::from(
-        "clip\tmode\tstatus\tmethod\twidth\theight\tframes\tstart\tend\tomitted\tforced\tmismatch\tseconds\tmessage\n",
+        "clip\tmode\tstatus\tmethod\twidth\theight\tframes\tstart\tend\tomitted\tforced\tmismatch\tseconds\tmessage\texpect\tverdict\tcoverage\n",
     );
+    let expect_name = |e: Expect| match e {
+        Expect::Stitch => "stitch",
+        Expect::Refuse => "refuse",
+        Expect::Unsure => "unsure",
+        Expect::Any => "",
+    };
     for (&(c, m), row) in &rows {
         let mismatch = row.mismatch.map_or(String::new(), |v| format!("{v:.3}"));
         tsv += &format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{}\t{}\t{mismatch}\t{:.1}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{}\t{}\t{mismatch}\t{:.1}\t{}\t{}\t{}\t{}\n",
             clips[c].key,
             MODES[m],
             if row.ok { "OK" } else { "ERR" },
@@ -2119,12 +2323,16 @@ fn local_footage_benchmark() {
             row.omitted,
             row.forced,
             row.seconds,
-            row.message
+            row.message,
+            expect_name(clips[c].expect),
+            row.verdict,
+            row.coverage.map_or(String::new(), |v| format!("{v:.2}"))
         );
         eprintln!(
-            "BENCH {:>3} {:<5} {} {}",
+            "BENCH {:>3} {:<5} {:<6} {} {}",
             clips[c].n,
             MODES[m],
+            row.verdict,
             if row.ok {
                 format!(
                     "OK{} {} {}x{} frames {} range {:.2}-{:.2} omitted {} mismatch {}",
@@ -2169,6 +2377,32 @@ fn local_footage_benchmark() {
             mismatches.last().copied().unwrap_or(0.0)
         );
     }
+    // Verdicts against the manifest's expectations, per mode.
+    for (m, mode) in MODES.iter().enumerate() {
+        for expect in [Expect::Stitch, Expect::Refuse] {
+            let verdicts: Vec<_> = rows
+                .iter()
+                .filter(|(k, _)| k.1 == m && clips[k.0].expect == expect)
+                .map(|(_, r)| r.verdict)
+                .collect();
+            if verdicts.is_empty() {
+                continue;
+            }
+            let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+            for v in &verdicts {
+                *counts.entry(v).or_default() += 1;
+            }
+            let pass = counts.remove("PASS").unwrap_or(0);
+            let rest: Vec<_> = counts.iter().map(|(v, n)| format!("{n} {v}")).collect();
+            eprintln!(
+                "SUMMARY {mode:<5} should {}: {pass}/{} PASS{}{}",
+                expect_name(expect),
+                verdicts.len(),
+                if rest.is_empty() { "" } else { ", " },
+                rest.join(", ")
+            );
+        }
+    }
     let disagree = (0..clips.len())
         .filter(|&c| {
             rows.get(&(c, 1))
@@ -2196,11 +2430,14 @@ fn local_footage_benchmark() {
             continue;
         };
         let was_ok = f[2] == "OK";
+        // Baselines from before the manifest have no verdict column.
+        let lost_pass = f.get(15).is_some_and(|v| *v == "PASS") && row.verdict != "PASS";
         let area = |w: f64, h: f64| w * h;
         let before = area(f[4].parse().unwrap(), f[5].parse().unwrap());
         let after = area(row.size.0.into(), row.size.1.into());
         let seam = f[11].parse::<f32>().ok().zip(row.mismatch);
         let change = match (was_ok, row.ok) {
+            _ if lost_pass => Some(("NOT PASS", true)),
             (true, false) => Some(("LOST", true)),
             (false, true) => Some(("GAINED", false)),
             (false, false) => None,
@@ -2215,15 +2452,17 @@ fn local_footage_benchmark() {
             differences += 1;
             failures += usize::from(failure);
             eprintln!(
-                "DIFF {kind:<12} {:>3} {:<5} {}x{} mismatch {} -> {} {}",
+                "DIFF {kind:<12} {:>3} {:<5} {} {}x{} mismatch {} -> {} {}",
                 clips[c].n,
                 f[1],
+                f.get(15).unwrap_or(&""),
                 f[4],
                 f[5],
                 f[11],
                 if row.ok {
                     format!(
-                        "{}x{} mismatch {}",
+                        "{} {}x{} mismatch {}",
+                        row.verdict,
                         row.size.0,
                         row.size.1,
                         row.mismatch.map_or("-".into(), |v| format!("{v:.3}"))
