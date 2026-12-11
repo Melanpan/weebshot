@@ -1981,6 +1981,33 @@ fn bench_verdict(
     (verdict, coverage)
 }
 
+/// How far, in seconds, a stitch may stop short of where a reference panorama's
+/// end shows: clips without `ends_window` only have the locator's 4 fps time.
+const REFERENCE_SLACK: f64 = 0.3;
+
+/// Below this locator score an end of a reference panorama is retouched,
+/// cropped or mid-dissolve, so its time says little.
+const REFERENCE_MIN_SCORE: f64 = 0.85;
+
+/// Whether a stitch's frames reach both ends of a human-made reference
+/// panorama (`reference`, in clip seconds; `None` for an end located too
+/// poorly to judge). Stricter than coverage, which allows for holds before a cut.
+fn reaches_reference(range: (f64, f64), reference: (Option<f64>, Option<f64>)) -> bool {
+    reference.0.is_none_or(|a| range.0 <= a + REFERENCE_SLACK)
+        && reference.1.is_none_or(|b| range.1 >= b - REFERENCE_SLACK)
+}
+
+#[test]
+fn reference_ends_must_be_reached() {
+    let both = (Some(1.0), Some(4.0));
+    assert!(reaches_reference((0.8, 3.9), both));
+    assert!(reaches_reference((1.25, 3.75), both));
+    assert!(!reaches_reference((2.5, 4.0), both));
+    assert!(!reaches_reference((1.0, 3.5), both));
+    // An end located poorly does not count.
+    assert!(reaches_reference((2.5, 4.0), (None, Some(4.0))));
+}
+
 #[test]
 fn bench_verdicts() {
     let shot = (0.5, 4.5);
@@ -2086,10 +2113,13 @@ fn local_footage_benchmark() {
         expect: Expect,
         /// The shot in clip seconds, end exclusive.
         shot: (f64, f64),
-        /// Which ends of the shot are hard cuts.
+        /// Which ends of the shot are hard cuts or dissolves.
         cut: (bool, bool),
         /// Where `start` puts the playhead.
         start: f64,
+        /// Earliest and latest time, in clip seconds, where an end of the
+        /// clip's human-made reference panorama shows (round 3), clamped to the shot.
+        reference: (Option<f64>, Option<f64>),
     }
     let mut clips = Vec::new();
     let manifest = list_path.extension().is_some_and(|e| e == "json");
@@ -2121,21 +2151,58 @@ fn local_footage_benchmark() {
                     _ => (0.0, duration),
                 },
             };
+            // The reference's ends in time order, each as the run of clip seconds it
+            // shows in (`ends_window`; a hold keeps an end in view), else its best time.
+            // A stitch must start by the earlier end's last frame and reach the later
+            // end's first. An end the locator matched poorly is None.
+            let reference = {
+                let r = &entry["reference"];
+                let windows = r["ends_window"].as_array();
+                let mut ends: Vec<((f64, f64), bool)> = match (
+                    r["ends_seconds"].as_array(),
+                    r["ends_score"].as_array(),
+                    pair("source_window"),
+                ) {
+                    (Some(t), Some(s), Some(w)) => t
+                        .iter()
+                        .zip(s)
+                        .enumerate()
+                        .filter_map(|(i, (t, s))| {
+                            let t = t.as_f64()?;
+                            let (a, b) = windows
+                                .and_then(|v| v.get(i)?.as_array().cloned())
+                                .and_then(|v| Some((v.first()?.as_f64()?, v.get(1)?.as_f64()?)))
+                                .unwrap_or((t, t));
+                            let clip = |t: f64| (t - w.0).clamp(shot.0, shot.1 - 1.0 / fps);
+                            Some(((clip(a), clip(b)), s.as_f64()? >= REFERENCE_MIN_SCORE))
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                ends.sort_by(|a, b| a.0.0.total_cmp(&b.0.0));
+                match ends[..] {
+                    [(first, a), (last, b)] => (a.then_some(first.1), b.then_some(last.0)),
+                    _ => (None, None),
+                }
+            };
             clips.push(Clip {
                 n,
                 key: id.to_owned(),
                 input,
                 fps,
                 duration,
+                reference,
                 expect: match entry["expect"].as_str() {
                     Some("stitch") => Expect::Stitch,
                     Some("refuse") => Expect::Refuse,
                     _ => Expect::Unsure,
                 },
                 shot,
+                // Past a dissolve, frames mix in the other shot: as wrong as past a cut.
                 cut: (
-                    entry["boundary"]["start"] == "cut",
-                    entry["boundary"]["end"] == "cut",
+                    ["cut", "dissolve"]
+                        .contains(&entry["boundary"]["start"].as_str().unwrap_or("")),
+                    ["cut", "dissolve"].contains(&entry["boundary"]["end"].as_str().unwrap_or("")),
                 ),
                 start: shot.0 + 0.5 / fps,
             });
@@ -2167,6 +2234,7 @@ fn local_footage_benchmark() {
             shot: window_or_all,
             cut: (false, false),
             start: window_or_all.0,
+            reference: (None, None),
         });
     }
     const MODES: [&str; 3] = ["range", "start", "mid"];
@@ -2235,8 +2303,16 @@ fn local_footage_benchmark() {
                     };
                     let started = Instant::now();
                     let id = 990000 + clip.n as u64 * 10 + m as u64;
+                    crate::log::clear();
                     let result = run(&ffmpeg, id, &job, &AtomicBool::new(false), |_, _| {});
                     let seconds = started.elapsed().as_secs_f32();
+                    if std::env::var_os("WEEBSHOT_BENCH_LOG").is_some() {
+                        crate::log::with_lines(|lines| {
+                            for line in lines.iter().filter(|l| l.source == "stitch") {
+                                eprintln!("LOG {} {mode}: {}", clip.key, line.text);
+                            }
+                        });
+                    }
                     let mut row = match result {
                         Ok(out) => {
                             let name = match clip.expect {
@@ -2292,6 +2368,16 @@ fn local_footage_benchmark() {
                         clip.cut,
                         clip.fps,
                     );
+                    // With both ends of a reference known, they say where the pan is: they
+                    // replace the coverage rule, which only guesses at holds before a cut.
+                    let known = clip.reference.0.is_some() && clip.reference.1.is_some();
+                    if row.verdict == "PASS" || (known && row.verdict == "SHORT") {
+                        row.verdict = if reaches_reference(row.range, clip.reference) {
+                            "PASS"
+                        } else {
+                            "SHORT"
+                        };
+                    }
                     rows.lock().unwrap().insert((c, m), row);
                 }
             });
