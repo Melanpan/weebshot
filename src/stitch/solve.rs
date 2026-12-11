@@ -270,6 +270,37 @@ fn discover(
             report(0.0, "Extending the search");
             continue;
         }
+        // Automatic ends a pan before a dissolve, flash or fade: the motion goes on
+        // matching while the picture turns into another one.
+        let candidate = match candidate {
+            Ok((lo, hi)) if job.range.is_none() && hi > lo + 1 => {
+                let changes: Vec<_> = (lo..hi)
+                    .map(|i| {
+                        motions[i].and_then(|m| overlap_contrast(&frames[i], &frames[i + 1], m))
+                    })
+                    .collect();
+                match fade_start(&changes) {
+                    Some(k) if k >= 2 => {
+                        crate::log::log(
+                            crate::log::Level::Debug,
+                            "stitch",
+                            format!(
+                                "samples {lo}..={hi}: fade from sample {}, ending the pan there (contrast changes {})",
+                                lo + k,
+                                changes
+                                    .iter()
+                                    .map(|c| c.map_or("-".into(), |c| format!("{c:.1}")))
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            ),
+                        );
+                        Ok((lo, lo + k))
+                    }
+                    _ => Ok((lo, hi)),
+                }
+            }
+            other => other,
+        };
         // An explicit range that still contains a cut or unmatched frames
         // keeps its longest coherent run; the preview reports the shortening.
         let candidate = match candidate {

@@ -1998,6 +1998,38 @@ fn reaches_reference(range: (f64, f64), reference: (Option<f64>, Option<f64>)) -
 }
 
 #[test]
+fn a_pan_ends_where_its_contrast_fades() {
+    let calm = |n: usize| vec![Some(0.1f32); n];
+    // shinmaiburst02: a flash dissolving into the next shot, then its plateau.
+    let mut flash = calm(37);
+    flash.extend([-0.9, -3.3, -2.9, -2.6, -2.5, -2.7, -2.1, -2.0, -1.6, -0.9].map(Some));
+    flash.extend(calm(6));
+    assert_eq!(super::fade_start(&flash), Some(37));
+    // Lit that way from the start (railgun02): no calm before it.
+    assert_eq!(super::fade_start(&vec![Some(-2.5f32); 40]), None);
+    // Light easing across a tilt (hayate2s21) loses too little.
+    let mut ease = calm(5);
+    ease.extend([-0.9, -1.3, -1.4, -2.0, -2.2, -2.0, -1.1, -0.9, -0.8].map(Some));
+    ease.extend(calm(4));
+    assert_eq!(super::fade_start(&ease), None);
+    // Rising contrast (euphonium01) is light, not a fade.
+    let mut glare = calm(10);
+    glare.extend([1.5, 1.8, 1.3, 1.8, 1.5, 1.2, 2.5, 2.4, 1.9, 1.4].map(Some));
+    glare.extend(calm(5));
+    assert_eq!(super::fade_start(&glare), None);
+    // A flickering sign (lain01): two big jumps.
+    let mut flicker = calm(60);
+    flicker.extend([-9.4, -12.2].map(Some));
+    flicker.push(Some(2.1));
+    assert_eq!(super::fade_start(&flicker), None);
+    // Credits fading out over a long ED pan, which goes on.
+    let mut credits = calm(10);
+    credits.extend(vec![Some(-3.5f32); 20]);
+    credits.extend(calm(100));
+    assert_eq!(super::fade_start(&credits), None);
+}
+
+#[test]
 fn sample_times_name_the_picture_the_fps_filter_keeps() {
     let ntsc = 24000.0 / 1001.0;
     // An 8 fps sample just after a cut holds the new shot's first frame
@@ -2087,7 +2119,8 @@ fn bench_verdicts() {
 /// `WEEBSHOT_BENCH_METHOD=layered|scale|translation`, `WEEBSHOT_BENCH_FORCE`,
 /// `WEEBSHOT_BENCH_FULL` (also keep each full-size PNG as `<clip>-<mode>.full.png`,
 /// e.g. for golden candidates), `WEEBSHOT_BENCH_JOBS` (parallel stitches,
-/// default half the cores).
+/// default half the cores), `WEEBSHOT_BENCH_LOG` (print each run's stitch debug
+/// log; the log is shared, so use it with `WEEBSHOT_BENCH_JOBS=1`).
 #[test]
 #[ignore = "requires WEEBSHOT_BENCH"]
 fn local_footage_benchmark() {

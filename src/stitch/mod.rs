@@ -307,6 +307,81 @@ fn speed_matches(a: motion::Motion, b: motion::Motion) -> bool {
     a.max(b) <= SPEED_JUMP * a.min(b) + SPEED_SLACK
 }
 
+/// Change in contrast, in log-percent, across the overlap of two consecutive
+/// samples aligned by `m` (`b(x, y)` shows `a(x + dx, y + dy)`). The overlap
+/// holds the same artwork, so a pan stays near zero, also under a light or
+/// vignette fixed to the screen; a dissolve, flash or fade blends the frame
+/// toward another picture or a flat colour and shifts it steadily.
+fn overlap_contrast(a: &GrayImage, b: &GrayImage, m: motion::Motion) -> Option<f32> {
+    let (w, h) = (a.width() as i32, a.height() as i32);
+    let (x0, y0) = (0.max(-m.dx), 0.max(-m.dy));
+    let (x1, y1) = (w.min(w - m.dx), h.min(h - m.dy));
+    if x1 - x0 < 8 || y1 - y0 < 8 || b.dimensions() != a.dimensions() {
+        return None;
+    }
+    let (mut sa, mut sb, mut qa, mut qb, mut n) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for y in (y0..y1).step_by(4) {
+        for x in (x0..x1).step_by(4) {
+            let va = a.get_pixel((x + m.dx) as u32, (y + m.dy) as u32)[0] as f64;
+            let vb = b.get_pixel(x as u32, y as u32)[0] as f64;
+            sa += va;
+            sb += vb;
+            qa += va * va;
+            qb += vb * vb;
+            n += 1.0;
+        }
+    }
+    let var = |s: f64, q: f64| (q / n - (s / n).powi(2)).max(0.0);
+    let (va, vb) = (var(sa, qa), var(sb, qb));
+    (va > 1.0).then(|| ((vb / va).sqrt().ln() * 100.0) as f32)
+}
+
+/// Contrast change per pair that counts toward a fade (log-percent).
+const FADE_STEP: f32 = 0.8;
+/// Total contrast loss that makes a run of such pairs a fade. Measured on the
+/// curated set: a flash dissolving into the next shot lost about 21, a dissolve
+/// to white about 29; light easing across a tilt about 14.
+const FADE_TOTAL: f32 = 16.0;
+/// Pairs a fade lasts at least: a flickering sign jumps for one or two.
+const FADE_PAIRS: usize = 4;
+/// Calm pairs that must come before a fade: a pan that drifts from its first
+/// pair is lit that way, not fading.
+const FADE_CALM: usize = 3;
+const FADE_CALM_STEP: f32 = 0.6;
+/// Pairs that may follow a fade before the pan ends: a dissolve ends the shot,
+/// while credits fading over a long ED pan come and go.
+const FADE_TAIL: usize = 8;
+
+/// First pair of the fade that ends a pan, from its per-pair contrast changes:
+/// a run of at least `FADE_PAIRS` losses of `FADE_STEP` or more that adds up to
+/// `FADE_TOTAL`, after `FADE_CALM` calm pairs and within `FADE_TAIL` pairs of
+/// the end. Leaving a shot, a dissolve, a flash or a fade to a colour all blend
+/// the frame toward something flatter or unrelated, so contrast falls; rising
+/// contrast is the lighting changing.
+fn fade_start(changes: &[Option<f32>]) -> Option<usize> {
+    let loss = |c: Option<f32>| c.is_some_and(|c| c <= -FADE_STEP);
+    let mut i = FADE_CALM;
+    while i < changes.len() {
+        if !loss(changes[i]) {
+            i += 1;
+            continue;
+        }
+        let end = (i..changes.len())
+            .find(|&j| !loss(changes[j]))
+            .unwrap_or(changes.len());
+        let total: f32 = changes[i..end].iter().flatten().sum();
+        let calm = changes[i - FADE_CALM..i]
+            .iter()
+            .all(|c| c.is_some_and(|c| c.abs() < FADE_CALM_STEP));
+        if calm && end - i >= FADE_PAIRS && -total >= FADE_TOTAL && changes.len() - end <= FADE_TAIL
+        {
+            return Some(i);
+        }
+        i = end;
+    }
+    None
+}
+
 fn region(
     motions: &[Option<motion::Motion>],
     seed: usize,
