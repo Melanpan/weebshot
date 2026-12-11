@@ -40,6 +40,11 @@ const STRONG_EDGE_AGREEMENT: f32 = 0.7;
 /// little to a screenshot. Measured on local footage, two-frame results add
 /// 3 to 11 percent and real pans from about 11 percent upward.
 pub const SMALL_GAIN: f32 = 0.10;
+
+/// Shortest stretch of video a stitch may cover. A flash, a shake or a wipe
+/// moves the picture between two neighbouring frames; a camera pan takes
+/// longer (the shortest one in the test set covers 0.87 s).
+const MIN_PAN_SECONDS: f64 = 0.5;
 /// Further pans Automatic tries after the one nearest the playhead fails.
 const MAX_ALTERNATIVES: usize = 3;
 /// Seconds searched on each side of the playhead before widening.
@@ -731,7 +736,7 @@ pub fn run(
     for attempt in 0..=MAX_ALTERNATIVES {
         tried.set(None);
         let alternatives = (attempt > 0).then_some(skip.as_slice());
-        match solve::solve(
+        let result = solve::solve(
             ffmpeg,
             id,
             job,
@@ -740,7 +745,17 @@ pub fn run(
             &analyses,
             cancel,
             &report,
-        ) {
+        )
+        .and_then(|output| {
+            let seconds = output.range.1 - output.range.0;
+            if output.forced || seconds >= MIN_PAN_SECONDS {
+                return Ok(output);
+            }
+            bail!(
+                "The picture moves for only {seconds:.2} s, more like a flash, shake or transition than a camera pan. Mark In and Out around a longer pan."
+            )
+        });
+        match result {
             // A result that adds little to a single frame is set aside while
             // the other pans in the window are tried: a small movement near the
             // playhead should not hide the real pan a second later. A marked

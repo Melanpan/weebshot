@@ -2875,6 +2875,8 @@ fn local_footage_benchmark() {
             .zip(row.likeness.map(|l| l.worst));
         let change = match (was_ok, row.ok) {
             _ if lost_pass => Some(("NOT PASS", true)),
+            // A clip that should be refused losing its stitch is the fix.
+            (true, false) if clips[c].expect == Expect::Refuse => Some(("REFUSED", false)),
             (true, false) => Some(("LOST", true)),
             (false, true) => Some(("GAINED", false)),
             (false, false) => None,
