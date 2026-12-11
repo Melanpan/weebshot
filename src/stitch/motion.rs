@@ -142,10 +142,21 @@ pub fn refine(
     best
 }
 
+/// Whether two frames carry enough detail to match. A near-flat picture (a
+/// figure on a plain background) may still match while it stays steady: a fade
+/// or dissolve, which would match anything, changes its detail every frame.
+pub fn detailed(a: f32, b: f32, min_detail: f32) -> bool {
+    let (low, high) = (a.min(b), a.max(b));
+    low >= min_detail || (low >= min_detail / 2.0 && high - low <= STEADY_DETAIL * high)
+}
+
+/// Largest relative change in detail between the frames of a steady pair.
+const STEADY_DETAIL: f32 = 0.1;
+
 pub fn estimate(a: &GrayImage, b: &GrayImage, thresholds: &Thresholds) -> Option<Motion> {
     if a.dimensions() != b.dimensions()
         || a.width().min(a.height()) < 24
-        || detail(a).min(detail(b)) < thresholds.min_detail
+        || !detailed(detail(a), detail(b), thresholds.min_detail)
     {
         return None;
     }

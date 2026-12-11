@@ -1181,6 +1181,19 @@ fn pose_change_is_not_hidden_by_flat_background() {
 }
 
 #[test]
+fn steady_flat_frames_match_but_fades_do_not() {
+    // Measured at 320 px: legs on a plain background (Sakura Trick 07), with a
+    // step where new content enters; a fade in from black (Oreimo 2 07).
+    assert!(motion::detailed(1.9, 2.1, 1.8));
+    assert!(motion::detailed(1.012, 1.020, 1.8));
+    assert!(motion::detailed(1.431, 1.526, 1.8));
+    assert!(!motion::detailed(0.31, 0.58, 1.8));
+    assert!(!motion::detailed(1.18, 1.46, 1.8));
+    // Too flat to trust even when steady.
+    assert!(!motion::detailed(0.5, 0.5, 1.8));
+}
+
+#[test]
 fn line_art_matches_under_light_that_stays_on_screen() {
     // Line art panning up 30 px under a bright glow fixed to the screen.
     let art = |x: u32, y: i32| {
