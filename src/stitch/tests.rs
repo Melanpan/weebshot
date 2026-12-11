@@ -1998,6 +1998,25 @@ fn reaches_reference(range: (f64, f64), reference: (Option<f64>, Option<f64>)) -
 }
 
 #[test]
+fn sample_times_name_the_picture_the_fps_filter_keeps() {
+    let ntsc = 24000.0 / 1001.0;
+    // An 8 fps sample just after a cut holds the new shot's first frame
+    // (checked against FFmpeg on merry04 and kanpekiojou02 in the curated set).
+    let t = super::decode::sample_time(0.0, 32, 8.0, ntsc);
+    assert!((t - 97.0 / ntsc).abs() < 1e-9, "{t}");
+    let t = super::decode::sample_time(0.0, 23, 8.0, ntsc);
+    assert!((t - 70.0 / ntsc).abs() < 1e-9, "{t}");
+    // At the source rate every sample is its own frame.
+    let t = super::decode::sample_time(0.0, 40, ntsc, ntsc);
+    assert!((t - 40.0 / ntsc).abs() < 1e-9, "{t}");
+    // After a seek, sample 0 keeps the last frame rounding to it.
+    let t = super::decode::sample_time(10.0, 0, 8.0, ntsc);
+    assert!((t - 241.0 / ntsc).abs() < 1e-9, "{t}");
+    // Without a usable source rate, the nominal time.
+    assert_eq!(super::decode::sample_time(1.0, 4, 8.0, 0.0), 1.5);
+}
+
+#[test]
 fn reference_ends_must_be_reached() {
     let both = (Some(1.0), Some(4.0));
     assert!(reaches_reference((0.8, 3.9), both));

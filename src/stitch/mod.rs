@@ -739,8 +739,9 @@ pub fn run(
         format!("forcing a result after: {error:#}"),
     );
     // A forced attempt that also fails reports why the checked one refused.
-    let forced =
-        forced::recipe(ffmpeg, job, &job.options.current(), cancel, &report).and_then(|recipe| {
+    let forced = forced::recipe(ffmpeg, job, &job.options.current(), cancel, &report).and_then(
+        |mut recipe| {
+            label_frame_times(&mut recipe, job.source_fps);
             let included = vec![true; recipe.frames.len()];
             recompose(
                 ffmpeg,
@@ -750,7 +751,8 @@ pub fn run(
                 cancel,
                 |fraction, stage| report(0.7 + 0.3 * fraction, stage),
             )
-        });
+        },
+    );
     match forced {
         Ok(mut output) => {
             output.elapsed = started.elapsed().as_secs_f32();
@@ -767,6 +769,14 @@ pub fn run(
                 "{error:#} Force a result could not help either: {second}."
             ))
         }
+    }
+}
+
+/// Label each frame with the source time of the picture it actually holds
+/// (see `decode::sample_time`) rather than its sample's nominal time.
+fn label_frame_times(recipe: &mut Recipe, source_fps: f64) {
+    for frame in &mut recipe.frames {
+        frame.time = decode::sample_time(recipe.start, frame.sample, recipe.fps, source_fps);
     }
 }
 

@@ -30,6 +30,24 @@ fn base(input: &Path, time: f64) -> Vec<String> {
     .collect()
 }
 
+/// Source time of the picture in sample `index` of a decode from `start` at
+/// `fps` (`selection_args` and the analysis use the same FPS filter). The filter
+/// keeps the last source frame whose timestamp rounds to a sample, so the picture
+/// can be up to half a sample later than `start + index / fps`: the first sample
+/// after a cut is the new shot's first frame. Assumes `source_fps` frames from
+/// time zero; the result stays within the sample's half-interval either way.
+pub fn sample_time(start: f64, index: usize, fps: f64, source_fps: f64) -> f64 {
+    let nominal = start + index as f64 / fps;
+    if !(fps > 0.0 && source_fps.is_finite() && source_fps > 0.0) {
+        return nominal;
+    }
+    let limit = start + (index as f64 + 0.5) / fps;
+    // The last frame strictly before the next sample's rounding boundary, but
+    // never one from before the seek.
+    let last = ((limit * source_fps - 1e-6).ceil() - 1.0).max((start * source_fps - 1e-6).ceil());
+    (last / source_fps).clamp(nominal - 0.5 / fps, limit)
+}
+
 pub fn frame(
     ffmpeg: &Path,
     input: &Path,

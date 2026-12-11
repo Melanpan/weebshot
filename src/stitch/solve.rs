@@ -380,7 +380,8 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
 
     /// Compose a solved recipe; `from` is where composition starts on the
     /// progress scale.
-    fn compose(&self, recipe: Recipe, from: f32) -> Result<Output> {
+    fn compose(&self, mut recipe: Recipe, from: f32) -> Result<Output> {
+        super::label_frame_times(&mut recipe, self.job.source_fps);
         let recipe = Arc::new(recipe);
         let included = vec![true; recipe.frames.len()];
         let report = self.report;
