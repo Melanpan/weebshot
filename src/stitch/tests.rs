@@ -1,5 +1,5 @@
 use super::*;
-use image::{Luma, Rgb};
+use image::{Luma, Rgb, RgbaImage};
 use motion::Motion;
 fn estimate(a: &GrayImage, b: &GrayImage) -> Option<Motion> {
     motion::estimate(a, b, &Default::default())
@@ -1181,6 +1181,34 @@ fn pose_change_is_not_hidden_by_flat_background() {
 }
 
 #[test]
+fn reference_likeness_tells_a_shredded_stitch_from_a_good_one() {
+    // Smooth blobs as artwork; the reference is a person's crop of the pan.
+    let art = |x: u32, y: u32| {
+        let (x, y) = (x as f32 / 19.0, y as f32 / 15.0);
+        (128.0 + 60.0 * (x.sin() * (y * 1.3).cos()) + 40.0 * ((x * 0.7 + y * 0.4).sin())) as u8
+    };
+    let stitch = RgbaImage::from_fn(320, 500, |x, y| {
+        let v = art(x, y);
+        image::Rgba([v, v, v, 255])
+    });
+    let reference = GrayImage::from_fn(300, 400, |x, y| Luma([art(x + 10, y + 60)]));
+    let good = reference_likeness(&stitch, 1.0, &reference).unwrap();
+    assert!(good.worst > 0.9, "{good:?}");
+    // An anamorphic source: stored squeezed, shown wider by its pixel aspect.
+    let squeezed = imageops::resize(&stitch, 240, 500, imageops::FilterType::Triangle);
+    let wide = reference_likeness(&squeezed, 4.0 / 3.0, &reference).unwrap();
+    assert!(wide.worst > 0.9, "{wide:?}");
+    // The same pixels in shuffled 40 px blocks.
+    let shredded = RgbaImage::from_fn(320, 500, |x, y| {
+        let (bx, by) = (x / 40, y / 40);
+        let (sx, sy) = ((bx * 5 + by * 3) % 8, (by * 7 + bx) % 12);
+        *stitch.get_pixel((sx * 40 + x % 40).min(319), (sy * 40 + y % 40).min(499))
+    });
+    let bad = reference_likeness(&shredded, 1.0, &reference).unwrap();
+    assert!(bad.worst < REFERENCE_MIN_LIKENESS, "{bad:?}");
+}
+
+#[test]
 fn steady_flat_frames_match_but_fades_do_not() {
     // Measured at 320 px: legs on a plain background (Sakura Trick 07), with a
     // step where new content enters; a fade in from black (Oreimo 2 07).
@@ -2166,6 +2194,166 @@ fn bench_verdicts() {
     assert!(full.1.unwrap() > 0.99);
 }
 
+/// How a stitch compares with a human-made reference panorama: the
+/// normalised cross-correlation of the worst and the median of 4×4 tiles of
+/// the reference, at the scale and offset where the two agree best (160 px
+/// wide grayscale, the stitch stretched by its pixel aspect). Only tiles the
+/// stitch fully covers count. Animation that differs from the frames a person
+/// chose scores 0.3-0.7; a different picture, or a stitch that shreds the
+/// artwork, scores below 0.
+#[derive(Clone, Copy, Debug)]
+struct Likeness {
+    worst: f32,
+    median: f32,
+}
+
+/// Worst-tile score below which a stitch that reaches its reference's ends
+/// still shows a different picture.
+const REFERENCE_MIN_LIKENESS: f32 = 0.0;
+
+/// Change in worst-tile likeness that the baseline comparison reports.
+const LIKENESS_CHANGE: f32 = 0.15;
+
+fn reference_likeness(
+    stitch: &RgbaImage,
+    pixel_aspect: f32,
+    reference: &GrayImage,
+) -> Option<Likeness> {
+    // Gray over black, like transparent canvas edges in an image viewer.
+    let gray = GrayImage::from_fn(stitch.width(), stitch.height(), |x, y| {
+        let p = stitch.get_pixel(x, y).0;
+        let v =
+            (0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32) * p[3] as f32 / 255.0;
+        Luma([v.round() as u8])
+    });
+    let stretched = (gray.width() as f32 * pixel_aspect.clamp(0.25, 4.0))
+        .round()
+        .max(1.0) as u32;
+    let fit = |img: &GrayImage, w: u32| {
+        let h = ((img.height() as f64 * w as f64 / img.width() as f64).round() as u32).max(1);
+        imageops::resize(img, w, h, imageops::FilterType::Triangle)
+    };
+    let gray = imageops::resize(
+        &gray,
+        stretched,
+        gray.height(),
+        imageops::FilterType::Triangle,
+    );
+    // NCC of the reference with the stitch placed at (x, y) in reference
+    // pixels, the stitch padded with its mean, discounted for overhang.
+    let place = |s: &GrayImage, mean: f32, r: &GrayImage, x: i32, y: i32| {
+        let (sw, sh) = (s.width() as i32, s.height() as i32);
+        let (rw, rh) = (r.width() as i32, r.height() as i32);
+        let covered = ((rw.min(sw - x) - 0.max(-x)).max(0) * (rh.min(sh - y) - 0.max(-y)).max(0))
+            as f32
+            / (rw * rh) as f32;
+        if covered < 0.5 {
+            return None;
+        }
+        let (mut sr, mut ss, mut rr, mut sm, mut rm) = (0f64, 0f64, 0f64, 0f64, 0f64);
+        for v in 0..rh {
+            for u in 0..rw {
+                let (sx, sy) = (u + x, v + y);
+                let a = if (0..sw).contains(&sx) && (0..sh).contains(&sy) {
+                    s.get_pixel(sx as u32, sy as u32)[0] as f64
+                } else {
+                    mean as f64
+                };
+                let b = r.get_pixel(u as u32, v as u32)[0] as f64;
+                sr += a * b;
+                ss += a * a;
+                rr += b * b;
+                sm += a;
+                rm += b;
+            }
+        }
+        let n = (rw * rh) as f64;
+        let cov = sr - sm * rm / n;
+        let var = ((ss - sm * sm / n) * (rr - rm * rm / n)).max(1e-6);
+        Some((
+            (cov / var.sqrt()).clamp(-1.0, 1.0) as f32 * (covered / 0.98).min(1.0),
+            covered,
+        ))
+    };
+    let mean =
+        |s: &GrayImage| s.as_raw().iter().map(|&v| v as f32).sum::<f32>() / s.as_raw().len() as f32;
+    let scales: Vec<f32> = (0..19)
+        .map(|i| 0.8f32 * (1.25f32 / 0.8).powf(i as f32 / 18.0))
+        .collect();
+    // Search every placement at 40 px, then refine around the best at 160.
+    let search = |width: u32, candidates: &[(usize, i32, i32)], reach: i32| {
+        let r = fit(reference, width);
+        let mut best: Option<(f32, usize, i32, i32)> = None;
+        for &(k, cx, cy) in candidates {
+            let s = fit(&gray, (width as f32 * scales[k]).round() as u32);
+            let m = mean(&s);
+            let (xs, ys) = if reach < 0 {
+                (
+                    -(r.width() as i32)..s.width() as i32,
+                    -(r.height() as i32)..s.height() as i32,
+                )
+            } else {
+                (cx - reach..cx + reach + 1, cy - reach..cy + reach + 1)
+            };
+            for y in ys {
+                for x in xs.clone() {
+                    if let Some((v, _)) = place(&s, m, &r, x, y)
+                        && best.is_none_or(|b| v > b.0)
+                    {
+                        best = Some((v, k, x, y));
+                    }
+                }
+            }
+        }
+        best
+    };
+    let all: Vec<_> = (0..scales.len()).map(|k| (k, 0, 0)).collect();
+    let (_, k, x, y) = search(40, &all, -1)?;
+    let near: Vec<_> = (k.saturating_sub(1)..=(k + 1).min(scales.len() - 1))
+        .map(|k| (k, x * 4, y * 4))
+        .collect();
+    let (_, k, x, y) = search(160, &near, 6)?;
+    // Tiles at the best placement.
+    let r = fit(reference, 160);
+    let s = fit(&gray, (160.0 * scales[k]).round() as u32);
+    let (tw, th) = (r.width() / 4, r.height() / 4);
+    let mut tiles = Vec::new();
+    for ty in 0..4 {
+        for tx in 0..4 {
+            let (u0, v0) = ((tx * tw) as i32, (ty * th) as i32);
+            let inside = u0 + x >= 0
+                && v0 + y >= 0
+                && u0 + x + tw as i32 <= s.width() as i32
+                && v0 + y + th as i32 <= s.height() as i32;
+            if !inside || tw == 0 || th == 0 {
+                continue;
+            }
+            let tile = |img: &GrayImage, ox: i32, oy: i32| -> Vec<f64> {
+                (0..th as i32)
+                    .flat_map(|v| (0..tw as i32).map(move |u| (u, v)))
+                    .map(|(u, v)| img.get_pixel((ox + u) as u32, (oy + v) as u32)[0] as f64)
+                    .collect()
+            };
+            let (a, b) = (tile(&s, u0 + x, v0 + y), tile(&r, u0, v0));
+            let n = a.len() as f64;
+            let (ma, mb) = (a.iter().sum::<f64>() / n, b.iter().sum::<f64>() / n);
+            let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+            for (p, q) in a.iter().zip(&b) {
+                ab += (p - ma) * (q - mb);
+                aa += (p - ma) * (p - ma);
+                bb += (q - mb) * (q - mb);
+            }
+            let d = (aa * bb).sqrt();
+            tiles.push(if d > 1e-3 { (ab / d) as f32 } else { 1.0 });
+        }
+    }
+    tiles.sort_by(f32::total_cmp);
+    Some(Likeness {
+        worst: *tiles.first()?,
+        median: tiles[tiles.len() / 2],
+    })
+}
+
 /// Benchmark over local footage. `WEEBSHOT_BENCH` names either the curated
 /// set's `manifest.json` (see WEE-11) or a list with one `path` or
 /// `path|in|out` per line. Every clip runs three ways: `range` (the shot, or
@@ -2177,11 +2365,16 @@ fn bench_verdicts() {
 /// With a manifest each result gets a verdict. Clips that should stitch:
 /// `PASS`, `SHORT` (spans under half the shot), `LEAK` (uses a frame of a
 /// neighbouring shot), `FORCED` or `MISS`. Clips that should be refused:
-/// `PASS` or `FALSE`. Undecided clips are reported, not scored.
+/// `PASS` or `FALSE`. Undecided clips are reported, not scored. A clip with a
+/// human-made reference panorama must also reach its ends (else `SHORT`) and
+/// look like it (`ref_worst` and `ref_median` in `results.tsv`, see
+/// `reference_likeness`): a stitch that reaches the ends but shows another
+/// picture is `DIFFERS`.
 ///
 /// `WEEBSHOT_BENCH_BASELINE` names an earlier `results.tsv`; differences are
 /// printed as `DIFF` lines and, with `WEEBSHOT_BENCH_STRICT`, a result that
-/// was lost, lost its `PASS` or whose seams got worse fails the test. Other
+/// was lost, lost its `PASS`, or whose seams or likeness to its reference got
+/// worse fails the test. Other
 /// switches: `WEEBSHOT_BENCH_ONLY=3,7` (list positions or manifest ids),
 /// `WEEBSHOT_BENCH_MODES=start,mid`,
 /// `WEEBSHOT_BENCH_METHOD=layered|scale|translation`, `WEEBSHOT_BENCH_FORCE`,
@@ -2240,6 +2433,9 @@ fn local_footage_benchmark() {
         /// Earliest and latest time, in clip seconds, where an end of the
         /// clip's human-made reference panorama shows (round 3), clamped to the shot.
         reference: (Option<f64>, Option<f64>),
+        /// The reference panorama itself, unless the manifest says it shows
+        /// more than one stitch can (`reference.compare: false`).
+        reference_image: Option<PathBuf>,
     }
     let mut clips = Vec::new();
     let manifest = list_path.extension().is_some_and(|e| e == "json");
@@ -2305,6 +2501,10 @@ fn local_footage_benchmark() {
                     _ => (None, None),
                 }
             };
+            let reference_image = entry["reference"]["file"]
+                .as_str()
+                .filter(|_| entry["reference"]["compare"].as_bool() != Some(false))
+                .map(|f| root.join(f));
             clips.push(Clip {
                 n,
                 key: id.to_owned(),
@@ -2312,6 +2512,7 @@ fn local_footage_benchmark() {
                 fps,
                 duration,
                 reference,
+                reference_image,
                 expect: match entry["expect"].as_str() {
                     Some("stitch") => Expect::Stitch,
                     Some("refuse") => Expect::Refuse,
@@ -2355,6 +2556,7 @@ fn local_footage_benchmark() {
             cut: (false, false),
             start: window_or_all.0,
             reference: (None, None),
+            reference_image: None,
         });
     }
     const MODES: [&str; 3] = ["range", "start", "mid"];
@@ -2378,6 +2580,7 @@ fn local_footage_benchmark() {
         message: String,
         verdict: &'static str,
         coverage: Option<f64>,
+        likeness: Option<Likeness>,
     }
     let rows: Mutex<BTreeMap<(usize, usize), Row>> = Mutex::new(BTreeMap::new());
     let jobs = std::env::var("WEEBSHOT_BENCH_JOBS")
@@ -2462,6 +2665,10 @@ fn local_footage_benchmark() {
                                 message: String::new(),
                                 verdict: "",
                                 coverage: None,
+                                likeness: clip.reference_image.as_ref().and_then(|p| {
+                                    let reference = image::open(p).ok()?.to_luma8();
+                                    reference_likeness(&out.preview, out.pixel_aspect, &reference)
+                                }),
                             }
                         }
                         Err(error) => Row {
@@ -2477,6 +2684,7 @@ fn local_footage_benchmark() {
                             message: format!("{error:#}").replace(['\t', '\n'], " "),
                             verdict: "",
                             coverage: None,
+                            likeness: None,
                         },
                     };
                     (row.verdict, row.coverage) = bench_verdict(
@@ -2498,6 +2706,16 @@ fn local_footage_benchmark() {
                             "SHORT"
                         };
                     }
+                    // Reaching the reference's ends says nothing about what lies
+                    // between them: a stitch of another pan, or one that shreds the
+                    // artwork, shows a different picture.
+                    if row.verdict == "PASS"
+                        && row
+                            .likeness
+                            .is_some_and(|l| l.worst < REFERENCE_MIN_LIKENESS)
+                    {
+                        row.verdict = "DIFFERS";
+                    }
                     rows.lock().unwrap().insert((c, m), row);
                 }
             });
@@ -2505,7 +2723,7 @@ fn local_footage_benchmark() {
     });
     let rows = rows.into_inner().unwrap();
     let mut tsv = String::from(
-        "clip\tmode\tstatus\tmethod\twidth\theight\tframes\tstart\tend\tomitted\tforced\tmismatch\tseconds\tmessage\texpect\tverdict\tcoverage\n",
+        "clip\tmode\tstatus\tmethod\twidth\theight\tframes\tstart\tend\tomitted\tforced\tmismatch\tseconds\tmessage\texpect\tverdict\tcoverage\tref_worst\tref_median\n",
     );
     let expect_name = |e: Expect| match e {
         Expect::Stitch => "stitch",
@@ -2516,7 +2734,7 @@ fn local_footage_benchmark() {
     for (&(c, m), row) in &rows {
         let mismatch = row.mismatch.map_or(String::new(), |v| format!("{v:.3}"));
         tsv += &format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{}\t{}\t{mismatch}\t{:.1}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{:.2}\t{}\t{}\t{mismatch}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             clips[c].key,
             MODES[m],
             if row.ok { "OK" } else { "ERR" },
@@ -2532,7 +2750,11 @@ fn local_footage_benchmark() {
             row.message,
             expect_name(clips[c].expect),
             row.verdict,
-            row.coverage.map_or(String::new(), |v| format!("{v:.2}"))
+            row.coverage.map_or(String::new(), |v| format!("{v:.2}")),
+            row.likeness
+                .map_or(String::new(), |l| format!("{:.3}", l.worst)),
+            row.likeness
+                .map_or(String::new(), |l| format!("{:.3}", l.median))
         );
         eprintln!(
             "BENCH {:>3} {:<5} {:<6} {} {}",
@@ -2541,7 +2763,7 @@ fn local_footage_benchmark() {
             row.verdict,
             if row.ok {
                 format!(
-                    "OK{} {} {}x{} frames {} range {:.2}-{:.2} omitted {} mismatch {}",
+                    "OK{} {} {}x{} frames {} range {:.2}-{:.2} omitted {} mismatch {}{}",
                     if row.forced { " FORCED" } else { "" },
                     row.method,
                     row.size.0,
@@ -2550,7 +2772,11 @@ fn local_footage_benchmark() {
                     row.range.0,
                     row.range.1,
                     row.omitted,
-                    if mismatch.is_empty() { "-" } else { &mismatch }
+                    if mismatch.is_empty() { "-" } else { &mismatch },
+                    row.likeness.map_or(String::new(), |l| format!(
+                        " reference {:.2}/{:.2}",
+                        l.worst, l.median
+                    ))
                 )
             } else {
                 format!("ERR {}", row.message)
@@ -2642,15 +2868,26 @@ fn local_footage_benchmark() {
         let before = area(f[4].parse().unwrap(), f[5].parse().unwrap());
         let after = area(row.size.0.into(), row.size.1.into());
         let seam = f[11].parse::<f32>().ok().zip(row.mismatch);
+        // Baselines from before the reference comparison have no likeness.
+        let likeness = f
+            .get(17)
+            .and_then(|v| v.parse::<f32>().ok())
+            .zip(row.likeness.map(|l| l.worst));
         let change = match (was_ok, row.ok) {
             _ if lost_pass => Some(("NOT PASS", true)),
             (true, false) => Some(("LOST", true)),
             (false, true) => Some(("GAINED", false)),
             (false, false) => None,
             (true, true) if seam.is_some_and(|(a, b)| b > a + 0.02) => Some(("SEAMS WORSE", true)),
+            (true, true) if likeness.is_some_and(|(a, b)| b < a - LIKENESS_CHANGE) => {
+                Some(("LOOKS WORSE", true))
+            }
             (true, true) if (after - before).abs() > before * 0.05 => Some(("SIZE", false)),
             (true, true) if seam.is_some_and(|(a, b)| b < a - 0.02) => {
                 Some(("SEAMS BETTER", false))
+            }
+            (true, true) if likeness.is_some_and(|(a, b)| b > a + LIKENESS_CHANGE) => {
+                Some(("LOOKS BETTER", false))
             }
             (true, true) => None,
         };
