@@ -153,6 +153,17 @@ const CONFIRMED_MIN_GAIN: f64 = 0.3;
 /// below 0.2; a pan over a plain sky with characters walking in it scores 0.25-0.4.
 const CONFIRMED_MIN_EDGES: f32 = 0.25;
 
+/// Whether `then` continues `first`'s direction (within about 25°) at least as
+/// far: where light fixed on screen leaves the true match of a pan.
+pub(super) fn further_along(first: motion::Motion, then: motion::Motion) -> bool {
+    let (a, b) = (
+        (first.dx as f32, first.dy as f32),
+        (then.dx as f32, then.dy as f32),
+    );
+    let (la, lb) = (a.0.hypot(a.1), b.0.hypot(b.1));
+    la > 0.0 && lb + 2.0 >= la && a.0 * b.0 + a.1 * b.1 >= 0.9 * la * lb
+}
+
 /// Native match limits for a match that lands where the analysis pass predicted
 /// (see `align`). The usual native limits are `Options::native_thresholds`.
 const CONFIRMED_THRESHOLDS: motion::Thresholds = motion::Thresholds {
@@ -811,6 +822,7 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
                 let gray = motion::grayscale(&rgb);
                 drop(rgb);
                 let prepared = motion::AlignmentFrame::new(gray);
+                let mut high_passed: Option<motion::AlignmentFrame> = None;
                 let mut pos = Position::default();
                 let mut quality = 1.0f32;
                 let mut group = next_group;
@@ -845,41 +857,89 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
                     {
                         continue;
                     }
-                    let m = motion::align(
-                        a,
-                        &prepared,
-                        delta,
-                        (sx.max(sy) * 10.0).ceil().clamp(8.0, 96.0) as i32,
-                        &options.native_thresholds,
-                    );
-                    // A match where the analysis pass predicted it is confirmed by
-                    // two independent measurements, so it may carry more animation
-                    // (a character or credits over a quarter of the frame) than one
-                    // found elsewhere. The outline check below still applies.
-                    let predicted =
-                        (m.dx - delta.0).abs() <= agree.0 && (m.dy - delta.1).abs() <= agree.1;
-                    let strict = m.reliable(&options.native_thresholds);
-                    let reliable =
-                        strict || (confirm && predicted && m.reliable(&CONFIRMED_THRESHOLDS));
-                    positioned |= reliable;
-                    let evidence = if reliable {
-                        a.edge_evidence(&prepared, m)
-                    } else {
-                        Some(0.0)
-                    };
-                    let edge_agreement = evidence.unwrap_or(1.0);
+                    let radius = (sx.max(sy) * 10.0).ceil().clamp(8.0, 96.0) as i32;
                     let strong = STRONG_EDGE_AGREEMENT.max(options.min_edge_agreement);
                     // Reaching back past an unmatched frame into an older group
                     // needs outlines that clearly agree: a fade or a dark frame
                     // matches anything without them.
                     let bridges = groups.last() != Some(anchor_group);
-                    let min_edges = if confirm && strict && predicted {
-                        CONFIRMED_MIN_EDGES.min(options.min_edge_agreement)
-                    } else {
-                        options.min_edge_agreement
+                    let judge = |m: motion::Motion| {
+                        // A match where the analysis pass predicted it is confirmed by
+                        // two independent measurements, so it may carry more animation
+                        // (a character or credits over a quarter of the frame) than one
+                        // found elsewhere. The outline check below still applies.
+                        let predicted =
+                            (m.dx - delta.0).abs() <= agree.0 && (m.dy - delta.1).abs() <= agree.1;
+                        let strict = m.reliable(&options.native_thresholds);
+                        let reliable =
+                            strict || (confirm && predicted && m.reliable(&CONFIRMED_THRESHOLDS));
+                        let evidence = if reliable {
+                            a.edge_evidence(&prepared, m)
+                        } else {
+                            Some(0.0)
+                        };
+                        let edge_agreement = evidence.unwrap_or(1.0);
+                        let min_edges = if confirm && strict && predicted {
+                            CONFIRMED_MIN_EDGES.min(options.min_edge_agreement)
+                        } else {
+                            options.min_edge_agreement
+                        };
+                        let accepted = edge_agreement >= min_edges
+                            && (!bridges || evidence.is_some_and(|e| e >= strong));
+                        (strict, reliable, edge_agreement, accepted)
                     };
-                    let accepted = edge_agreement >= min_edges
-                        && (!bridges || evidence.is_some_and(|e| e >= strong));
+                    let mut m =
+                        motion::align(a, &prepared, delta, radius, &options.native_thresholds);
+                    let (mut strict, mut reliable, mut edge_agreement, mut accepted) = judge(m);
+                    // Soft light that stays put on screen (a pulsing glow, a
+                    // spotlight) pulls a brightness match back along the pan,
+                    // toward a smaller shift, and the outlines then disagree. Its
+                    // tiles still mostly agree: only the error is over the limit.
+                    let newest = anchors.back().is_some_and(|last| last.0 == *anchor);
+                    let lit =
+                        reliable || (newest && m.support >= options.native_thresholds.min_support);
+                    if !accepted && lit && m.moving() {
+                        // Match the line art alone, and keep that match if it lies
+                        // further along the same direction and its outlines agree
+                        // in the original frames. A layer moving over a static one
+                        // (credits over a background) points elsewhere.
+                        let blur = (native.1 / 135).max(2);
+                        let high = high_passed.get_or_insert_with(|| prepared.high_pass(blur));
+                        // Line art without its shading leaves little residual
+                        // where it truly lines up; a roll or a pose change still
+                        // leaves lines apart, so hold it to a third of the error.
+                        let native = options.native_thresholds;
+                        let line_art = motion::Thresholds {
+                            max_error: native.max_error / 3.0,
+                            tile_error: native.tile_error / 3.0,
+                            ..native
+                        };
+                        let again =
+                            motion::align(&a.high_pass(blur), high, delta, radius, &line_art);
+                        let (s, r, e, ok) = judge(again);
+                        let judged = (
+                            s,
+                            r,
+                            e,
+                            ok && again.reliable(&line_art)
+                                && e >= options.min_edge_agreement
+                                && further_along(m, again),
+                        );
+                        crate::log::log(
+                            crate::log::Level::Debug,
+                            "stitch",
+                            format!(
+                                "frame {n}, reference {anchor}: outlines disagree at {m:?}; line art matches at {again:?}, edges {:.3}{}",
+                                judged.2,
+                                if judged.3 { "" } else { " (rejected)" }
+                            ),
+                        );
+                        if judged.1 && judged.3 {
+                            m = again;
+                            (strict, reliable, edge_agreement, accepted) = judged;
+                        }
+                    }
+                    positioned |= reliable;
                     crate::log::log(
                         crate::log::Level::Debug,
                         "stitch",

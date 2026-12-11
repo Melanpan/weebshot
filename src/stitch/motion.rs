@@ -257,6 +257,40 @@ impl AlignmentFrame {
         }
         Self { levels }
     }
+
+    /// The frame minus a box blur of `radius` (plus mid-gray): line art and
+    /// texture without the soft light over it. Over smooth artwork, light that
+    /// stays put on screen pulls a brightness match toward a smaller shift; the
+    /// high-passed frames match where the outlines do.
+    pub fn high_pass(&self, radius: u32) -> Self {
+        let gray = &self.levels[0];
+        let (w, h) = gray.dimensions();
+        let (wu, hu) = (w as usize, h as usize);
+        let src = gray.as_raw();
+        // Integral image with a zero first row and column.
+        let mut sum = vec![0u64; (wu + 1) * (hu + 1)];
+        for y in 0..hu {
+            let mut row = 0u64;
+            for x in 0..wu {
+                row += src[y * wu + x] as u64;
+                sum[(y + 1) * (wu + 1) + x + 1] = sum[y * (wu + 1) + x + 1] + row;
+            }
+        }
+        let r = radius as usize;
+        let out = GrayImage::from_fn(w, h, |x, y| {
+            let (x, y) = (x as usize, y as usize);
+            let (x0, y0) = (x.saturating_sub(r), y.saturating_sub(r));
+            let (x1, y1) = ((x + r + 1).min(wu), (y + r + 1).min(hu));
+            let total = sum[y1 * (wu + 1) + x1] + sum[y0 * (wu + 1) + x0]
+                - sum[y0 * (wu + 1) + x1]
+                - sum[y1 * (wu + 1) + x0];
+            let mean = total as f32 / ((x1 - x0) * (y1 - y0)) as f32;
+            image::Luma([(src[y * wu + x] as f32 - mean + 128.0)
+                .round()
+                .clamp(0.0, 255.0) as u8])
+        });
+        Self::new(out)
+    }
 }
 
 /// Search cached coarse images, then refine against the original native pixels.

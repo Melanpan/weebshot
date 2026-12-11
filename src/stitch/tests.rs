@@ -1180,6 +1180,61 @@ fn pose_change_is_not_hidden_by_flat_background() {
     assert_eq!(a.edge_evidence(&a, m), Some(1.0));
 }
 
+#[test]
+fn line_art_matches_under_light_that_stays_on_screen() {
+    // Line art panning up 30 px under a bright glow fixed to the screen.
+    let art = |x: u32, y: i32| {
+        let h = (x / 9).wrapping_mul(73_856_093)
+            ^ ((y.rem_euclid(1000) as u32) / 7).wrapping_mul(19_349_663);
+        if h.is_multiple_of(5) { 40.0 } else { 150.0 }
+    };
+    let glow = |x: u32, y: u32| {
+        let d = (x as f32 - 160.0).powi(2) + (y as f32 - 120.0).powi(2);
+        90.0 * (-d / 6000.0).exp()
+    };
+    let frame = |shift: i32| {
+        GrayImage::from_fn(320, 240, |x, y| {
+            Luma([(art(x, y as i32 + shift) + glow(x, y)).min(255.0) as u8])
+        })
+    };
+    let (a, b) = (
+        motion::AlignmentFrame::new(frame(0)),
+        motion::AlignmentFrame::new(frame(-30)),
+    );
+    let thresholds = Options::default().native_thresholds;
+    let m = motion::align(&a.high_pass(4), &b.high_pass(4), (0, -20), 16, &thresholds);
+    assert_eq!((m.dx, m.dy), (0, -30));
+    assert!(m.reliable(&thresholds));
+    assert!(a.edge_agreement(&b, m) > 0.9);
+    // Light fixed on screen drags a match back along the pan; a layer moving
+    // over a static background points elsewhere.
+    let at = |dx, dy| Motion {
+        dx,
+        dy,
+        error: 0.0,
+        support: 1.0,
+    };
+    assert!(solve::further_along(at(-6, -104), at(0, -152)));
+    assert!(solve::further_along(at(0, -120), at(0, -119)));
+    assert!(!solve::further_along(at(4, 0), at(0, -72)));
+    assert!(!solve::further_along(at(0, -120), at(0, -90)));
+    assert!(!solve::further_along(at(0, 0), at(0, -40)));
+    // Flat areas come out mid-gray, whatever their brightness.
+    let flat = motion::AlignmentFrame::new(GrayImage::from_pixel(64, 48, Luma([230])));
+    assert_eq!(
+        flat.high_pass(4).edge_evidence(
+            &flat,
+            Motion {
+                dx: 0,
+                dy: 0,
+                error: 0.0,
+                support: 1.0
+            }
+        ),
+        None
+    );
+}
+
 /// The reported clip combines layered motion with apparent scale changes.
 #[test]
 #[ignore = "requires WEEBSHOT_LAYERED_PAN_SAMPLE"]
