@@ -26,6 +26,9 @@ const WORK_EDGE: u32 = 960;
 /// Upper bound on decoded tracking frames, which are kept in memory.
 const MAX_WORK_FRAMES: f64 = 120.0;
 const BLOCK: i32 = 32;
+/// A plane that never moves more than this between tracking frames while the
+/// other moves is an overlay fixed on screen.
+const OVERLAY_DRIFT: f32 = 0.25;
 
 type Vector = (f32, f32);
 
@@ -208,6 +211,8 @@ fn track(
     let pairs = work.len() - 1;
     // Per pair: the velocity of each plane, if visible.
     let mut seen: Vec<[Option<Vector>; 2]> = Vec::with_capacity(pairs);
+    // Per pair: how many blocks each visible plane's motion explains.
+    let mut counts: Vec<[usize; 2]> = Vec::with_capacity(pairs);
     // Block centres of each plane in the current frame's coordinates.
     let mut regions: [Vec<Vector>; 2] = [Vec::new(), Vec::new()];
     let mut previous_modes: Vec<Vector> = Vec::new();
@@ -265,9 +270,11 @@ fn track(
             }
         }
         let mut velocities = [None, None];
+        let mut explained = [0, 0];
         for plane in 0..2 {
             if let Some(m) = visible[plane] {
                 velocities[plane] = Some(members[m].0);
+                explained[plane] = found[m].1;
                 regions[plane] = members[m].2.clone();
             }
         }
@@ -278,6 +285,7 @@ fn track(
             && *count * 100 >= field.len() * 85
         {
             velocities = [Some(*only); 2];
+            explained = [*count; 2];
         }
         crate::log::log(
             crate::log::Level::Debug,
@@ -288,6 +296,7 @@ fn track(
             ),
         );
         seen.push(velocities);
+        counts.push(explained);
     }
     // Two distinct motions must be seen often enough to be a layer, not noise.
     if doubles * 10 < pairs * 3 {
@@ -308,6 +317,55 @@ fn track(
         };
         velocity[0].push(pair[0]);
         velocity[1].push(pair[1]);
+    }
+    // A plane seen only ever exactly still while the other moved is an
+    // overlay fixed on screen, such as credits. Pin it there: guessing its
+    // motion from the other plane moves it with the camera wherever it is
+    // hidden, as between two pages of credits.
+    let apart: Vec<usize> = both
+        .iter()
+        .copied()
+        .filter(|&i| {
+            let [a, b] = seen[i].map(Option::unwrap);
+            distance(a, b) > 1.5
+        })
+        .collect();
+    let overlay = (0..2).find(|&p| {
+        !apart.is_empty()
+            && apart
+                .iter()
+                .all(|&i| distance(seen[i][p].unwrap(), (0.0, 0.0)) < OVERLAY_DRIFT)
+    });
+    if let Some(p) = overlay {
+        let scene = 1 - p;
+        let mut alone: Vec<usize> = apart.iter().map(|&i| counts[i][p]).collect();
+        alone.sort_unstable();
+        let overlay_blocks = alone[alone.len() / 2];
+        for i in 0..pairs {
+            velocity[p][i] = (0.0, 0.0);
+            // Only stillness seen, in far more blocks than the overlay covers:
+            // the camera holds, unless the scene's predicted motion explains
+            // some blocks better than stillness does (a pan that starts
+            // within the pair, too far from every guess to be found). Flat
+            // sky behind credits shows few blocks either way, so a moving
+            // camera there keeps its predicted motion.
+            if seen[i][scene].is_none() && counts[i][p] >= 2 * overlay_blocks {
+                check_cancel(cancel)?;
+                let predicted = velocity[scene][i];
+                let support = block_field(&work[i], &work[i + 1], &[predicted, (0.0, 0.0)], 2)
+                    .iter()
+                    .filter(|(_, d)| distance(*d, predicted) <= 1.0)
+                    .count();
+                if support < 6 {
+                    velocity[scene][i] = (0.0, 0.0);
+                }
+            }
+        }
+        crate::log::log(
+            crate::log::Level::Debug,
+            "stitch",
+            format!("planes: plane {p} is an overlay fixed on screen"),
+        );
     }
     let accumulate = |v: &[Vector]| {
         let mut positions = vec![(0.0, 0.0)];
@@ -982,6 +1040,49 @@ mod tests {
         // Pixel 2 stays despite the miss, pixel 3 is one vote in four, and
         // pixel 5 follows the only frame that shows it.
         assert_eq!(on, [1, 2, 5]);
+    }
+
+    #[test]
+    fn credits_fixed_on_screen_stay_put_between_pages() {
+        // Textured background panning 16 px per frame under a textured
+        // credits block fixed on screen, which is gone for three frames
+        // between two pages.
+        let noise = |w: u32, h: u32, seed: u32| {
+            let raw = GrayImage::from_fn(w, h, |x, y| {
+                let mut v = x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263) ^ seed;
+                v = (v ^ (v >> 13)).wrapping_mul(1_274_126_177);
+                Luma([(v >> 24) as u8])
+            });
+            imageops::blur(&raw, 1.5)
+        };
+        let scene = noise(480 + 16 * 12, 270, 1);
+        let credits = noise(160, 90, 2);
+        let work: Vec<GrayImage> = (0..12u32)
+            .map(|n| {
+                let mut frame = imageops::crop_imm(&scene, 16 * n, 0, 480, 270).to_image();
+                if !(6..9).contains(&n) {
+                    imageops::replace(&mut frame, &credits, 40, 40);
+                }
+                frame
+            })
+            .collect();
+        let never = AtomicBool::new(false);
+        let [a, b] = track(&work, &Options::default(), &never, &|_, _| {}).unwrap();
+        let (still, moving) = if a.last().unwrap().0.abs() < b.last().unwrap().0.abs() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert!(
+            still.iter().all(|&p| distance(p, (0.0, 0.0)) < 1.0),
+            "credits moved: {still:?}"
+        );
+        for (n, &p) in moving.iter().enumerate() {
+            assert!(
+                distance((p.0.abs(), p.1), (16.0 * n as f32, 0.0)) < 1.5,
+                "scene at frame {n}: {p:?}"
+            );
+        }
     }
 
     #[test]
