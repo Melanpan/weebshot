@@ -222,9 +222,10 @@ fn track(
         if let Some(m) = motion::estimate(&small[i], &small[i + 1], &options.thresholds) {
             guesses.push((m.dx as f32 * ratio, m.dy as f32 * ratio));
         }
-        if guesses.is_empty() {
-            guesses.push((0.0, 0.0));
-        }
+        // Always look for stillness too: a character the camera follows
+        // stays put on screen while the background pans, too far from the
+        // pan's guess for the search window to reach.
+        guesses.push((0.0, 0.0));
         let field = block_field(&work[i], &work[i + 1], &guesses, 8);
         let shifts: Vec<Vector> = field.iter().map(|(_, d)| *d).collect();
         let found = modes(&shifts);
@@ -281,7 +282,10 @@ fn track(
         crate::log::log(
             crate::log::Level::Debug,
             "stitch",
-            format!("planes pair {i}: modes {found:?}, planes {velocities:?}"),
+            format!(
+                "planes pair {i}: {} blocks, modes {found:?}, planes {velocities:?}",
+                field.len()
+            ),
         );
         seen.push(velocities);
     }
@@ -706,22 +710,62 @@ pub(super) fn recipe(
     Ok(recipe)
 }
 
-fn upsample(mask: &GrayImage, native: (u32, u32), invert: bool) -> GrayImage {
-    let mut out = imageops::resize(mask, native.0, native.1, FilterType::Nearest);
-    if invert {
-        for p in out.pixels_mut() {
-            p[0] = 255 - p[0];
+fn upsample(mask: &GrayImage, native: (u32, u32)) -> GrayImage {
+    imageops::resize(mask, native.0, native.1, FilterType::Nearest)
+}
+
+/// The foreground's shape on its own canvas, agreed between frames: a pixel
+/// belongs to it when at least a third of the frames that show it label it
+/// foreground. One frame whose mask misses a lock of hair would otherwise
+/// leave that piece in the background stitch, and a speck of noise in one
+/// frame would cut a hole in it.
+fn silhouette(
+    masks: &[GrayImage],
+    front: &[Position],
+    front_min: Position,
+    front_size: (u32, u32),
+    cancel: &AtomicBool,
+) -> Result<GrayImage> {
+    let (fw, fh) = front_size;
+    let mut seen = vec![0u16; fw as usize * fh as usize];
+    let mut marked = vec![0u16; fw as usize * fh as usize];
+    for (mask, p) in masks.iter().zip(front) {
+        check_cancel(cancel)?;
+        let offset = ((p.x - front_min.x) as u32, (p.y - front_min.y) as u32);
+        for (x, y, m) in mask.enumerate_pixels() {
+            let i = ((offset.1 + y) * fw + offset.0 + x) as usize;
+            seen[i] += 1;
+            marked[i] += u16::from(m[0] > 0);
         }
     }
-    out
+    Ok(GrayImage::from_fn(fw, fh, |x, y| {
+        let i = (y * fw + x) as usize;
+        Luma([if marked[i] > 0 && marked[i] * 3 >= seen[i] {
+            255
+        } else {
+            0
+        }])
+    }))
+}
+
+/// `shape` as seen by a frame placed at `offset` on the foreground canvas,
+/// or its complement.
+fn crop_mask(shape: &GrayImage, offset: (u32, u32), native: (u32, u32), invert: bool) -> GrayImage {
+    GrayImage::from_fn(native.0, native.1, |x, y| {
+        let m = shape.get_pixel(offset.0 + x, offset.1 + y)[0];
+        Luma([if invert { 255 - m } else { m }])
+    })
 }
 
 /// Stitch the background and foreground planes separately, then place the
 /// foreground as it was relative to the background at the middle frame.
 ///
-/// The background uses the usual seam compositor. Foreground pixels come from
-/// the frame nearest in time to the middle frame that shows them, so an
-/// animated face or hand stays whole instead of being cut between poses.
+/// Both planes share one foreground shape, voted between frames, so a frame
+/// whose mask missed part of the character leaves no piece of it behind in
+/// the background. The background uses the usual seam compositor.
+/// Foreground pixels come from the frame nearest in time to the middle frame
+/// that shows them, so an animated face or hand stays whole instead of being
+/// cut between poses.
 /// The result covers the background's extent; foreground that moved beyond
 /// any seen background is cropped rather than left floating.
 pub(super) fn compose(
@@ -766,6 +810,15 @@ pub(super) fn compose(
     let mut owners = GrayImage::new(front_size.0, front_size.1);
     let mut layers: [Vec<psd::Source>; 2] = [Vec::new(), Vec::new()];
     let indices: Vec<_> = selected.iter().map(|f| f.sample).collect();
+    let mut native_masks = Vec::with_capacity(selected.len());
+    for frame in selected {
+        let Some(mask) = &frame.layer_mask else {
+            bail!("Layer masks are missing from this stitch");
+        };
+        native_masks.push(upsample(mask, native));
+    }
+    let shape = silhouette(&native_masks, &front, front_min, front_size, cancel)?;
+    drop(native_masks);
     report(0.0, "Composing background and foreground");
     decode::selected_frames(
         ffmpeg,
@@ -785,10 +838,9 @@ pub(super) fn compose(
             if rgb.dimensions() != native {
                 bail!("Video dimensions change within this scene");
             }
-            let Some(mask) = &selected[n].layer_mask else {
-                bail!("Layer masks are missing from this stitch");
-            };
-            let behind = upsample(mask, native, true);
+            let q = front[n];
+            let front_offset = ((q.x - front_min.x) as u32, (q.y - front_min.y) as u32);
+            let behind = crop_mask(&shape, front_offset, native, true);
             let p = back[n];
             let offset = ((p.x - back_min.x) as u32, (p.y - back_min.y) as u32);
             background.push(&rgb, Some(&behind), offset, cancel)?;
@@ -816,9 +868,8 @@ pub(super) fn compose(
                 ));
             }
             drop(behind);
-            let front_mask = upsample(mask, native, false);
-            let p = front[n];
-            let offset = ((p.x - front_min.x) as u32, (p.y - front_min.y) as u32);
+            let front_mask = crop_mask(&shape, front_offset, native, false);
+            let offset = front_offset;
             let mine = n.abs_diff(r) as u16;
             for (x, y, m) in front_mask.enumerate_pixels() {
                 if m[0] == 0 {
@@ -907,6 +958,30 @@ mod tests {
         let mut single = vec![(0.0, -20.0); 60];
         single.extend(vec![(0.0, -12.0); 3]);
         assert_eq!(modes(&single).len(), 1);
+    }
+
+    #[test]
+    fn silhouette_follows_most_frames_not_one() {
+        let never = AtomicBool::new(false);
+        let mask = |on: &[u32]| {
+            GrayImage::from_fn(5, 1, |x, _| Luma([if on.contains(&x) { 255 } else { 0 }]))
+        };
+        // The foreground covers canvas pixels 1 and 2. The second frame
+        // misses pixel 2 and the third marks noise at pixel 3. The canvas is
+        // one pixel wider than a frame: the last frame is shifted onto it and
+        // alone shows canvas pixel 5, which it marks.
+        let masks = [
+            mask(&[1, 2]),
+            mask(&[1]),
+            mask(&[1, 2, 3]),
+            mask(&[0, 1, 4]),
+        ];
+        let front: Vec<Position> = [0, 0, 0, 1].map(|x| Position { x, y: 0 }).to_vec();
+        let shape = silhouette(&masks, &front, Position { x: 0, y: 0 }, (6, 1), &never).unwrap();
+        let on: Vec<u32> = (0..6).filter(|&x| shape.get_pixel(x, 0)[0] > 0).collect();
+        // Pixel 2 stays despite the miss, pixel 3 is one vote in four, and
+        // pixel 5 follows the only frame that shows it.
+        assert_eq!(on, [1, 2, 5]);
     }
 
     #[test]
