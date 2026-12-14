@@ -110,6 +110,11 @@ pub struct Options {
     /// Even out lighting that differs between frames (vignettes, glows), which
     /// otherwise shows as a brightness step at every seam.
     pub even_seams: bool,
+    /// Layered stitches: leave out an overlay fixed on screen, such as
+    /// credits, and rebuild the scenery behind it. Off by default, because a
+    /// character the camera follows without animating looks the same and
+    /// would vanish too.
+    pub remove_overlays: bool,
     // Advanced matching thresholds.
     pub pause_seconds: f64,
     pub min_travel: f32,
@@ -163,6 +168,7 @@ impl Default for Options {
             selection_travel: 0.08,
             force: false,
             even_seams: true,
+            remove_overlays: false,
             thresholds: Default::default(),
             native_thresholds: motion::Thresholds {
                 max_error: 8.0,
@@ -244,6 +250,8 @@ pub struct Recipe {
     forced: bool,
     /// Shift each frame's broad colour to agree with the frames before it.
     even_seams: bool,
+    /// Leave an overlay fixed on screen out of a layered stitch.
+    remove_overlays: bool,
 }
 
 impl Recipe {

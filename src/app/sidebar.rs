@@ -273,6 +273,8 @@ impl App {
             let adaptive = stitch.method != Method::TwoVerticalLayers;
             if stitch.method == Method::LayeredMotion {
                 ui.weak("For a character that pans at a different speed from the scenery behind it. Stitches both layers separately.");
+                ui.checkbox(&mut stitch.remove_overlays, "Remove credits fixed on screen")
+                    .on_hover_text("Leave out credits or captions that stay still on screen while the camera moves, and fill in the scenery behind them from other frames. A character the camera follows without moving at all looks the same and would be removed too, so check the result.");
             } else if !adaptive && discovery {
                 ui.weak("Mark In/Out if the search window includes other shots.");
             }

@@ -165,6 +165,7 @@ available in **Options → Export → Auto Stitch**.
 | Allow short pauses | Enabled (up to 0.75 seconds) |
 | Force a result | Off |
 | Even out lighting between frames | On |
+| Remove credits fixed on screen (Layered only) | Off |
 
 **Automatic** tries single translation first. If ordinary alignment fails, it can
 fall back to two vertical layers, then to shift, scale and rotation. **Single translation** uses one shift per
@@ -185,7 +186,13 @@ behind it are filled in from other frames. A face or hand that animates comes
 from a single moment. Parts of the character that only appear in other frames
 show the pose from those frames. Crowds and scenes with more than two depths can
 look worse than with Automatic; the method reports when it finds only one
-motion. **Save PSD…** puts each frame's background and character on separate
+motion. A character the camera follows, staying almost still on screen while
+the scenery pans, counts as the second plane too. Credits or captions fixed on
+screen are kept still where they are and appear once. With **Remove credits fixed
+on screen** they are left out and the scenery behind them is filled in from other
+frames, like a hand-made panorama. A character the camera follows without moving
+at all looks the same and would be removed too, so the option is off by default.
+**Save PSD…** puts each frame's background and character on separate
 layers, with the character layers on top. The preview's **Details** menu shows
 the method used.
 

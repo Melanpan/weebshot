@@ -189,12 +189,14 @@ fn overlap(points: &[Vector], previous: &[Vector]) -> usize {
 /// Often only one motion is visible in a pair. Then the hidden plane keeps
 /// the nearest observed difference between the two motions, so a mistake
 /// costs that small difference rather than a stale velocity.
+///
+/// Also returns the plane taken for an overlay fixed on screen, if any.
 fn track(
     work: &[GrayImage],
     options: &Options,
     cancel: &AtomicBool,
     report: &impl Fn(f32, &'static str),
-) -> Result<[Vec<Vector>; 2]> {
+) -> Result<([Vec<Vector>; 2], Option<usize>)> {
     let small: Vec<_> = work
         .iter()
         .map(|f| {
@@ -374,7 +376,10 @@ fn track(
         }
         positions
     };
-    Ok([accumulate(&velocity[0]), accumulate(&velocity[1])])
+    Ok((
+        [accumulate(&velocity[0]), accumulate(&velocity[1])],
+        overlay,
+    ))
 }
 
 /// Mean absolute difference between `frame` and each neighbour warped by its
@@ -623,7 +628,7 @@ pub(super) fn recipe(
     if work.len() < 3 {
         bail!("Mark at least half a second of the pan for layered reconstruction.");
     }
-    let tracked = track(&work, options, cancel, report)?;
+    let (tracked, overlay) = track(&work, options, cancel, report)?;
     // Select on the travel of either plane, so both stay overlapped.
     let (w, h) = size;
     let travel = |i: usize, s: usize| {
@@ -679,6 +684,13 @@ pub(super) fn recipe(
                         explained += n;
                         *v
                     });
+            // An overlay stays exactly where it is on screen, so the
+            // composer can tell it from a character and leave it out.
+            let refined = if overlay == Some(p) {
+                (0.0, 0.0)
+            } else {
+                refined
+            };
             let next = add(*planes[p].last().unwrap(), refined);
             planes[p].push(next);
         }
@@ -777,11 +789,16 @@ fn upsample(mask: &GrayImage, native: (u32, u32)) -> GrayImage {
 /// foreground. One frame whose mask misses a lock of hair would otherwise
 /// leave that piece in the background stitch, and a speck of noise in one
 /// frame would cut a hole in it.
+///
+/// An overlay fixed on screen takes every pixel any frame labelled: each
+/// page of credits shows in only a few frames, and the holes it leaves in
+/// the background are filled from frames where the camera had moved on.
 fn silhouette(
     masks: &[GrayImage],
     front: &[Position],
     front_min: Position,
     front_size: (u32, u32),
+    overlay: bool,
     cancel: &AtomicBool,
 ) -> Result<GrayImage> {
     let (fw, fh) = front_size;
@@ -798,7 +815,7 @@ fn silhouette(
     }
     Ok(GrayImage::from_fn(fw, fh, |x, y| {
         let i = (y * fw + x) as usize;
-        Luma([if marked[i] > 0 && marked[i] * 3 >= seen[i] {
+        Luma([if marked[i] > 0 && (overlay || marked[i] * 3 >= seen[i]) {
             255
         } else {
             0
@@ -826,6 +843,11 @@ fn crop_mask(shape: &GrayImage, offset: (u32, u32), native: (u32, u32), invert: 
 /// cut between poses.
 /// The result covers the background's extent; foreground that moved beyond
 /// any seen background is cropped rather than left floating.
+///
+/// With `remove_overlays`, a foreground that never moves on screen is taken
+/// for an overlay such as credits (the tracker pins one there): it is cut
+/// out of the background and left out of the result, as in a hand-made
+/// panorama.
 pub(super) fn compose(
     ffmpeg: &Path,
     recipe: &Recipe,
@@ -843,6 +865,7 @@ pub(super) fn compose(
     let (back_min, back_size) = bounds(&back, native)?;
     let (front_min, front_size) = bounds(&front, native)?;
     let r = selected.len() / 2;
+    let overlay = recipe.remove_overlays && front.windows(2).all(|w| w[0] == w[1]);
     // Foreground canvas origin in background canvas coordinates.
     let shift = (
         (back[r].x - back_min.x) - (front[r].x - front_min.x),
@@ -875,7 +898,14 @@ pub(super) fn compose(
         };
         native_masks.push(upsample(mask, native));
     }
-    let shape = silhouette(&native_masks, &front, front_min, front_size, cancel)?;
+    let shape = silhouette(
+        &native_masks,
+        &front,
+        front_min,
+        front_size,
+        overlay,
+        cancel,
+    )?;
     drop(native_masks);
     report(0.0, "Composing background and foreground");
     decode::selected_frames(
@@ -926,6 +956,9 @@ pub(super) fn compose(
                 ));
             }
             drop(behind);
+            if overlay {
+                return Ok(());
+            }
             let front_mask = crop_mask(&shape, front_offset, native, false);
             let offset = front_offset;
             let mine = n.abs_diff(r) as u16;
@@ -1035,7 +1068,8 @@ mod tests {
             mask(&[0, 1, 4]),
         ];
         let front: Vec<Position> = [0, 0, 0, 1].map(|x| Position { x, y: 0 }).to_vec();
-        let shape = silhouette(&masks, &front, Position { x: 0, y: 0 }, (6, 1), &never).unwrap();
+        let at = Position { x: 0, y: 0 };
+        let shape = silhouette(&masks, &front, at, (6, 1), false, &never).unwrap();
         let on: Vec<u32> = (0..6).filter(|&x| shape.get_pixel(x, 0)[0] > 0).collect();
         // Pixel 2 stays despite the miss, pixel 3 is one vote in four, and
         // pixel 5 follows the only frame that shows it.
@@ -1067,7 +1101,8 @@ mod tests {
             })
             .collect();
         let never = AtomicBool::new(false);
-        let [a, b] = track(&work, &Options::default(), &never, &|_, _| {}).unwrap();
+        let ([a, b], overlay) = track(&work, &Options::default(), &never, &|_, _| {}).unwrap();
+        assert!(overlay.is_some());
         let (still, moving) = if a.last().unwrap().0.abs() < b.last().unwrap().0.abs() {
             (a, b)
         } else {

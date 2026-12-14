@@ -299,7 +299,10 @@ sample on each side is decoded again at 960 pixels on the long edge and up to
 8 FPS (at most 120 frames).
 
 **Tracking.** For each consecutive pair, textured 32-pixel blocks are matched
-with sub-pixel parabolic refinement. Blocks crossed only by parallel lines are
+with sub-pixel parabolic refinement, searched within 8 px of the previous
+pair's modes, the global motion estimate, and zero motion. The zero guess finds
+a character the camera follows, which stays nearly still on screen too far from
+the pan for the other guesses to reach. Blocks crossed only by parallel lines are
 skipped (aperture problem). The block shifts are clustered into up to two modes;
 the second must be supported by enough blocks and lie at least 1.5 px away.
 Plane identity follows image regions: each mode's blocks are mapped back into
@@ -309,6 +312,16 @@ ordering by speed fails when a character moves within the scene. When one
 motion explains nearly every block, both planes share it (a hold). Otherwise
 the hidden plane keeps the nearest observed difference between the two. At
 least 30% of pairs must show two motions, or the method reports a single plane.
+
+A plane seen only within 0.25 px of zero in every pair where the planes are more
+than 1.5 px apart is an overlay fixed on screen, such as credits, and is pinned
+at zero throughout, including during refinement. Otherwise, between pages of
+credits, the hold rule or the hidden-plane guess would move it with the camera.
+Where only the overlay is seen, the scene holds as well if the still blocks number
+at least twice the overlay's median count, unless its predicted motion beats
+stillness in 6 or more blocks (a pan that starts within the pair). The count
+condition keeps a tilt through soft clouds, which show few blocks either way,
+from being mistaken for a hold.
 
 **Selection.** Frames are selected on the travel of either plane, then each
 plane is refined between consecutive selected frames within 2 px of its
@@ -325,9 +338,17 @@ a character cut off by the frame edge whole. Islands below 0.2% of the frame are
 dropped and the mask is dilated by 2 pixels, so outlines stay with the
 foreground. Masks are stored in the recipe for recomposition.
 
-**Composition.** The background plane uses the seam compositor with each
-frame's inverted mask. Foreground pixels come from the frame nearest in time to
-the middle frame that shows them, so an animated face stays whole. The
+**Composition.** The masks are first combined into one foreground shape on the
+foreground canvas: a pixel belongs to it when at least a third of the frames
+that show it label it foreground. A frame whose mask missed part of the
+character would otherwise leave that piece in the background, and noise in one
+frame would cut a hole. The background plane uses the seam compositor with the
+shape's complement as each frame's mask. Foreground pixels inside the shape come
+from the frame nearest in time to the middle frame that shows them, so an
+animated face stays whole. With `remove_overlays` and a foreground that never
+moves on screen, the shape takes every pixel any frame labelled (each page of
+credits shows in only a few frames), the background is stitched around it, and
+the foreground is not drawn. The
 foreground mosaic is placed as it was relative to the background at the middle
 frame, and the output is cropped to the background's extent. Background pixels
 that every frame labelled foreground are filled from the nearest frame. PSD

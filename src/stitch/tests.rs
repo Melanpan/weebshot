@@ -2378,6 +2378,7 @@ fn reference_likeness(
 /// switches: `WEEBSHOT_BENCH_ONLY=3,7` (list positions or manifest ids),
 /// `WEEBSHOT_BENCH_MODES=start,mid`,
 /// `WEEBSHOT_BENCH_METHOD=layered|scale|translation`, `WEEBSHOT_BENCH_FORCE`,
+/// `WEEBSHOT_BENCH_REMOVE_OVERLAYS` (layered: leave out credits fixed on screen),
 /// `WEEBSHOT_BENCH_FULL` (also keep each full-size PNG as `<clip>-<mode>.full.png`,
 /// e.g. for golden candidates), `WEEBSHOT_BENCH_JOBS` (parallel stitches,
 /// default half the cores), `WEEBSHOT_BENCH_LOG` (print each run's stitch debug
@@ -2621,6 +2622,8 @@ fn local_footage_benchmark() {
                                 _ => Method::Automatic,
                             },
                             force: std::env::var_os("WEEBSHOT_BENCH_FORCE").is_some(),
+                            remove_overlays: std::env::var_os("WEEBSHOT_BENCH_REMOVE_OVERLAYS")
+                                .is_some(),
                             ..Default::default()
                         },
                     };

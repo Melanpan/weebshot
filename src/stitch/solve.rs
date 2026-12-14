@@ -417,6 +417,7 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
             method: Method::Translation,
             forced: false,
             even_seams: self.options.even_seams,
+            remove_overlays: self.options.remove_overlays,
         }
     }
 
@@ -749,6 +750,7 @@ impl<R: Fn(f32, &'static str)> Attempt<'_, R> {
             method: Method::Translation,
             forced: false,
             even_seams: options.even_seams,
+            remove_overlays: options.remove_overlays,
         };
         self.compose(recipe, 0.7)
     }

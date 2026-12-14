@@ -202,5 +202,6 @@ pub(super) fn recipe(
         method: Method::Translation,
         forced: true,
         even_seams: options.even_seams,
+        remove_overlays: options.remove_overlays,
     })
 }
