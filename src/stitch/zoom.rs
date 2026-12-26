@@ -409,6 +409,8 @@ pub(super) fn recipe(
     let mut anchors = VecDeque::<(usize, GrayImage, Transform)>::new();
     let mut confidence = 1.0f32;
     let mut solved = Vec::new();
+    // Whether the previous selected frame found no match.
+    let mut missed = false;
     decode::selected_frames(
         ffmpeg,
         &recipe.input,
@@ -458,11 +460,26 @@ pub(super) fn recipe(
             let (pose, error) = if n == 0 {
                 (Transform::IDENTITY, 0.0)
             } else {
+                // A frame where animation peaks (sparkles, a turning head)
+                // can miss every anchor while its neighbours match; leave it
+                // out, as single translation does. Two misses in a row break
+                // the chain, as at a cut.
                 let Some(result) = result else {
-                    bail!(ALIGNMENT_ERROR)
+                    if missed {
+                        bail!(ALIGNMENT_ERROR);
+                    }
+                    missed = true;
+                    recipe.omitted += 1;
+                    crate::log::log(
+                        crate::log::Level::Debug,
+                        "stitch",
+                        format!("similarity frame {n}: no match, left out"),
+                    );
+                    return Ok(());
                 };
                 result
             };
+            missed = false;
             if !(0.5..=2.0).contains(&pose.scale) {
                 bail!("Scale change exceeds the supported range. Mark a shorter In/Out range.");
             }
@@ -485,6 +502,20 @@ pub(super) fn recipe(
             Ok(())
         },
     )?;
+    if solved.len() < 2 {
+        bail!(ALIGNMENT_ERROR);
+    }
+    // Leaving a frame out can leave only frames that zoom in within the
+    // first one; like a translation, the result must reveal new area.
+    let placements: Vec<_> = solved.iter().map(|p| p.placement(native)).collect();
+    let positions: Vec<_> = placements.iter().map(|p| p.0).collect();
+    let sizes: Vec<_> = placements.iter().map(|p| p.1).collect();
+    let (_, canvas) = bounds(&positions, &sizes)?;
+    let growth =
+        ((canvas.0 as f32 / native.0 as f32).max(canvas.1 as f32 / native.1 as f32) - 1.0).max(0.0);
+    if growth < options.min_travel {
+        bail!("No useful camera movement detected. Select a range with newly revealed artwork.");
+    }
     if !solved
         .iter()
         .any(|p| (p.scale - 1.0).abs() >= 0.02 || p.rotated())

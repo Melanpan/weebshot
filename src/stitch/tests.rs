@@ -1512,6 +1512,80 @@ fn stale_advanced_thresholds_are_refreshed() {
 }
 
 #[test]
+fn shift_and_scale_refuses_a_zoom_into_the_first_frame() {
+    let ffmpeg = crate::export::find_tool("ffmpeg");
+    if std::process::Command::new(&ffmpeg)
+        .arg("-version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("weebshot-stitch-zoom-in-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+    // A zoom into the centre: every frame lies inside the first, so the
+    // scale changes but no new area is revealed.
+    let source = imageops::blur(&artwork(430, 400), 1.5);
+    for n in 0..16u32 {
+        let k = 15 - n;
+        let crop =
+            imageops::crop_imm(&source, 55 - 2 * k, 110 - k, 320 + 4 * k, 180 + 2 * k).to_image();
+        let frame = imageops::resize(&crop, 320, 180, FilterType::CatmullRom);
+        frame.save(dir.join(format!("{n:03}.png"))).unwrap();
+    }
+    let video = dir.join("zoom-in.mkv");
+    assert!(
+        std::process::Command::new(&ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-framerate",
+                "8",
+                "-i"
+            ])
+            .arg(dir.join("%03d.png"))
+            .args(["-c:v", "ffv1", "-threads", "1"])
+            .arg(&video)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let result = run(
+        &ffmpeg,
+        910047,
+        &Job {
+            input: video,
+            playhead: 1.0,
+            duration: 2.0,
+            range: Some((0.0, 2.0)),
+            source_fps: 8.0,
+            options: Options {
+                method: Method::ShiftAndScale,
+                ..Default::default()
+            },
+        },
+        &AtomicBool::new(false),
+        |_, _| {},
+    );
+    let error = result
+        .err()
+        .expect("a zoom into the first frame should be refused");
+    assert!(
+        format!("{error:#}").contains("No useful camera movement"),
+        "{error:#}"
+    );
+}
+
+#[test]
 fn shift_and_scale_video_round_trip() {
     let ffmpeg = crate::export::find_tool("ffmpeg");
     if std::process::Command::new(&ffmpeg)

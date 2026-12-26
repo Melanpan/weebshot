@@ -282,7 +282,12 @@ about the analysis spacing at source resolution, so thin line art on flat fills
 is not missed at 1080p. The grid's values are read once per refinement.
 
 Frames are selected on center travel, scale change and roll. Selected frames are
-refined against up to three native-resolution references. The recipe stores each
+refined against up to three native-resolution references. A frame that matches
+none of them, as where sparkles or a mouth animate, is left out like an
+incompatible frame in single translation; two misses in a row end the attempt,
+as at a cut. The frames that remain must reveal new area: the canvas must exceed
+one frame by the minimum travel in width or height, so a zoom into the first
+frame is refused. The recipe stores each
 frame's full pose, so changing the frame selection reuses the solved transforms.
 Unrotated frames are resized and placed as before. Rotated frames are warped
 bilinearly into their bounding box in the first frame's pixel grid with a coverage
