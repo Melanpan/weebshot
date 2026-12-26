@@ -2,11 +2,14 @@
 
 mod ai;
 mod automation;
+mod capture;
 mod clipboard;
 mod dock;
 mod docs;
+mod files;
 mod menu;
 mod options;
+mod playback;
 mod scenes;
 mod settings_ui;
 pub mod shots;
@@ -24,9 +27,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, RichText};
 
-use crate::export::ffmpeg::StillJob;
 use crate::export::{
-    self, ClipFormat, ClipJob, Crop, ExportJob, JobEvent, Runner, SubMode, SubSource, Tools,
+    self, ClipFormat, ClipJob, ExportJob, JobEvent, Runner, SubMode, SubSource, Tools,
 };
 use crate::fonts::icon;
 use crate::keymap::Action;
@@ -372,116 +374,6 @@ impl App {
         self.message = Some((msg, true, Instant::now()));
     }
 
-    // ---- files ----------------------------------------------------------
-
-    fn open(&mut self, path: &Path) {
-        self.stop_shuttle();
-        self.play_until = None;
-        match self.player.load(path) {
-            Ok(()) => {
-                self.automation.media_revision = self.automation.media_revision.wrapping_add(1);
-                self.in_point = None;
-                self.out_point = None;
-                self.set_looping(false);
-                self.cues = None;
-                self.preview_subs = None;
-                self.thumbs = None;
-                self.waveform = None;
-                self.timeline = timeline::TimelineState::default();
-                // The preview zoom and pan framed the previous video.
-                self.reset_view_zoom();
-            }
-            Err(e) => self.error(format!("{e:#}")),
-        }
-    }
-
-    fn open_dialog(&mut self) {
-        let mut dialog = self
-            .file_dialog
-            .clone()
-            .add_filter(
-                "Videos and images",
-                &[VIDEO_EXTENSIONS, IMAGE_EXTENSIONS].concat(),
-            )
-            .add_filter("Video", VIDEO_EXTENSIONS)
-            .add_filter("Image", IMAGE_EXTENSIONS);
-        if let Some(dir) = self.player.file.as_ref().and_then(|f| f.parent()) {
-            dialog = dialog.set_directory(dir);
-        }
-        if let Some(path) = dialog.pick_file() {
-            self.open(&path);
-        }
-    }
-
-    fn load_subtitle_dialog(&mut self) {
-        let mut dialog = self
-            .file_dialog
-            .clone()
-            .add_filter("Subtitle", SUBTITLE_EXTENSIONS);
-        if let Some(dir) = self.player.file.as_ref().and_then(|f| f.parent()) {
-            dialog = dialog.set_directory(dir);
-        }
-        if let Some(path) = dialog.pick_file()
-            && let Err(e) = self.player.add_sub(&path)
-        {
-            self.error(format!("{e:#}"));
-        }
-    }
-
-    fn close(&mut self) {
-        self.automation.media_revision = self.automation.media_revision.wrapping_add(1);
-        self.stop_shuttle();
-        self.play_until = None;
-        self.player.close();
-        self.in_point = None;
-        self.out_point = None;
-        self.set_looping(false);
-        self.cues = None;
-        self.preview_subs = None;
-        // Background decoders and caches belong to the closed file; drop them now
-        // instead of keeping their textures and ffmpeg processes around until the
-        // next file is opened.
-        self.thumbs = None;
-        self.waveform = None;
-        self.timeline = timeline::TimelineState::default();
-    }
-
-    fn out_dir(&self) -> Option<PathBuf> {
-        let file = self.player.file.as_ref()?;
-        self.settings.out_dir.clone().or_else(|| {
-            // A pasted image lives in a temp folder; its results belong somewhere the user
-            // will find them.
-            if file.starts_with(clipboard::pasted_dir()) {
-                Some(crate::util::pictures_dir())
-            } else {
-                file.parent().map(Path::to_path_buf)
-            }
-        })
-    }
-
-    /// A still image is open instead of a video: no timeline, no playback.
-    fn is_image(&self) -> bool {
-        self.player.file.is_some() && self.player.image
-    }
-
-    /// File name (without extension) for a still of the current frame. An image has no
-    /// position to put in the name, so it's just the image's own name.
-    fn still_base(&self) -> String {
-        if self.is_image() {
-            self.stem()
-        } else {
-            expand_template(&self.settings.shot_template, &self.template_vars(&[]))
-        }
-    }
-
-    fn stem(&self) -> String {
-        self.player
-            .file
-            .as_ref()
-            .and_then(|f| f.file_stem())
-            .map_or_else(|| "clip".into(), |s| s.to_string_lossy().into_owned())
-    }
-
     // ---- marks ----------------------------------------------------------
 
     fn has_range(&self) -> bool {
@@ -678,161 +570,6 @@ impl App {
             }
         }
         vars
-    }
-
-    fn take_screenshot(&mut self, subs: SubMode) {
-        let Some(dir) = self.out_dir() else {
-            return self.error("Open a video first");
-        };
-        let format = self.settings.shot_format;
-        let base = self.still_base();
-        let variants: &[(bool, &str)] = match self.effective_sub_mode(subs) {
-            SubMode::Off => &[(false, "")],
-            SubMode::Burned => &[(true, "")],
-            SubMode::Both => &[(true, "_subbed"), (false, "_raw")],
-        };
-        if self.settings.shot_anime4k.enabled {
-            for &(burn, suffix) in variants {
-                let destination =
-                    self.available_output(&dir, &format!("{base}{suffix}"), format.ext());
-                if let Err(error) = self.queue_upscaled_frame(burn, Some(destination)) {
-                    return self.error(error);
-                }
-            }
-            self.info("Anime4K screenshot queued");
-            return;
-        }
-        if self.settings.shot_crop
-            && let Some(crop) = self.view_crop()
-        {
-            return self.cropped_screenshot(crop, variants, &dir, &base);
-        }
-        let mut saved = Vec::new();
-        for &(subs, suffix) in variants {
-            let path = self.available_output(&dir, &format!("{base}{suffix}"), format.ext());
-            if let Err(e) = self.player.screenshot(&path, format, subs) {
-                return self.error(format!("{e:#}"));
-            }
-            log::info("app", format!("screenshot {}", path.display()));
-            saved.push(path.file_name().unwrap().to_string_lossy().into_owned());
-        }
-        self.play_sound(Sound::Screenshot);
-        self.info(format!("Saved {}", saved.join(", ")));
-    }
-
-    fn queue_upscaled_frame(&mut self, burn: bool, output: Option<PathBuf>) -> Result<(), String> {
-        let (input, frame) = self.capture_frame(burn)?;
-        self.submit(ExportJob::Image(export::anime4k::Job {
-            input,
-            frame,
-            output,
-            options: self.settings.shot_anime4k,
-        }));
-        Ok(())
-    }
-
-    /// The frame on screen (only its visible part when cropping is on) for a background job,
-    /// and the video it came from.
-    fn capture_frame(&mut self, burn: bool) -> Result<(PathBuf, export::anime4k::Frame), String> {
-        use export::anime4k::Frame;
-
-        let input = self.player.file.clone().ok_or("Open a video first")?;
-        let frame = if self.settings.shot_crop
-            && let Some(crop) = self.view_crop()
-        {
-            if self.tool_status.ffmpeg.is_err() {
-                return Err("Cropped screenshots need ffmpeg".into());
-            }
-            Frame::Extract(StillJob {
-                input: input.clone(),
-                time: self.player.time,
-                fps: self.player.fps,
-                crop: Some(crop),
-                subs: if burn { self.sub_source()? } else { None },
-                output: PathBuf::new(),
-            })
-        } else {
-            let scratch = export::Scratch::new(&std::env::temp_dir(), self.next_job_id)
-                .map_err(|error| error.to_string())?;
-            let path = scratch.path.join("capture.png");
-            self.player
-                .screenshot(&path, crate::settings::ShotFormat::Png, burn)
-                .map_err(|error| format!("{error:#}"))?;
-            Frame::Captured(
-                std::fs::read(path)
-                    .map_err(|error| error.to_string())?
-                    .into(),
-            )
-        };
-        Ok((input, frame))
-    }
-
-    /// Screenshot of just the zoomed-in part of the frame, rendered by ffmpeg (mpv's own
-    /// screenshots are always the full frame). Runs in the background; `poll_screenshots`
-    /// reports the result.
-    fn cropped_screenshot(
-        &mut self,
-        crop: Crop,
-        variants: &[(bool, &str)],
-        dir: &Path,
-        base: &str,
-    ) {
-        let (Some(input), Ok(_)) = (self.player.file.clone(), &self.tool_status.ffmpeg) else {
-            return self.error("Cropped screenshots need ffmpeg");
-        };
-        let subs = match self.sub_source() {
-            Ok(s) => s,
-            Err(e) => return self.error(e),
-        };
-        let jobs: Vec<StillJob> = variants
-            .iter()
-            .map(|&(burn, suffix)| StillJob {
-                input: input.clone(),
-                time: self.player.time,
-                fps: self.player.fps,
-                crop: Some(crop),
-                subs: if burn { subs.clone() } else { None },
-                output: self.available_output(
-                    dir,
-                    &format!("{base}{suffix}"),
-                    self.settings.shot_format.ext(),
-                ),
-            })
-            .collect();
-        let ffmpeg = self.tools.ffmpeg.clone();
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        std::thread::spawn(move || {
-            let mut saved = Vec::new();
-            for job in jobs {
-                if let Err(e) = export::run_still(&ffmpeg, &job) {
-                    let _ = tx.send(Err(e));
-                    return;
-                }
-                saved.push(
-                    job.output
-                        .file_name()
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned(),
-                );
-            }
-            let _ = tx.send(Ok(saved));
-        });
-        self.shot_rx = Some(rx);
-        self.info(format!("Saving {}×{} crop…", crop.width, crop.height));
-    }
-
-    fn poll_screenshots(&mut self) {
-        let Some(rx) = &self.shot_rx else { return };
-        let Ok(result) = rx.try_recv() else { return };
-        self.shot_rx = None;
-        match result {
-            Ok(saved) => {
-                self.play_sound(Sound::Screenshot);
-                self.info(format!("Saved {}", saved.join(", ")));
-            }
-            Err(e) => self.error(format!("Screenshot failed: {e}")),
-        }
     }
 
     fn sub_source(&self) -> Result<Option<SubSource>, String> {
@@ -1204,106 +941,6 @@ impl App {
     }
 
     // ---- actions --------------------------------------------------------
-
-    /// Start/stop/change shuttle playback. Forwards uses mpv's speed; backwards is done by
-    /// seeking (mpv's reverse playback is very slow), see `tick_playback`.
-    fn set_shuttle(&mut self, speed: f64) {
-        let was = self.shuttle;
-        self.shuttle = speed;
-        self.play_until = None;
-        if speed > 0.0 {
-            self.player.set_speed(speed);
-            self.player.set_mute(speed > 2.0);
-            self.player.set_pause(false);
-        } else {
-            self.player.set_speed(1.0);
-            self.player.set_mute(false);
-            self.player.set_pause(true);
-            if speed < 0.0 && was >= 0.0 {
-                self.reverse_pos = self.player.time;
-            }
-        }
-    }
-
-    /// Move the shuttle `steps` speed levels up (towards fast forward) or down.
-    fn nudge_shuttle(&mut self, steps: i32) {
-        let levels = widgets::SHUTTLE_STEPS;
-        let current = levels
-            .iter()
-            .enumerate()
-            .min_by(|a, b| {
-                (a.1 - self.shuttle)
-                    .abs()
-                    .total_cmp(&(b.1 - self.shuttle).abs())
-            })
-            .map_or(levels.len() / 2, |(i, _)| i) as i32;
-        let next = (current + steps).clamp(0, levels.len() as i32 - 1) as usize;
-        self.set_shuttle(levels[next]);
-    }
-
-    fn stop_shuttle(&mut self) {
-        if self.shuttle != 0.0 {
-            self.set_shuttle(0.0);
-        }
-    }
-
-    /// Play from `a` to `b` once, then pause.
-    fn play_range(&mut self, a: f64, b: f64) {
-        self.stop_shuttle();
-        self.player.seek(a, true);
-        self.player.set_pause(false);
-        self.play_until = Some((b, Instant::now()));
-    }
-
-    /// Preview the whole marked clip: play from In through to Out (or the end, if no
-    /// Out is set), then pause.
-    fn play_from_in(&mut self) {
-        let Some(a) = self.in_point else {
-            return self.error("Set an In point first");
-        };
-        let b = self.out_point.unwrap_or(self.player.duration);
-        self.play_range(a, b);
-    }
-
-    /// Preview where the Out point lands: play from the playhead to Out, then pause,
-    /// without jumping back to In first.
-    fn play_to_out(&mut self) {
-        let Some(b) = self.out_point else {
-            return self.error("Set an Out point first");
-        };
-        let a = self.player.time;
-        if a >= b {
-            return self.error("Already past the Out point");
-        }
-        self.play_range(a, b);
-    }
-
-    /// Per-frame playback bookkeeping: reverse shuttle and play-a-line.
-    fn tick_playback(&mut self, ctx: &egui::Context) {
-        if self.shuttle < 0.0 {
-            let dt = ctx.input(|i| i.stable_dt).min(0.1) as f64;
-            self.reverse_pos = (self.reverse_pos + self.shuttle * dt).max(0.0);
-            // Exact frames at slow speeds; nearest keyframes when going fast.
-            self.player
-                .seek(self.reverse_pos, self.shuttle.abs() <= 1.0);
-            if self.reverse_pos <= 0.0 {
-                self.set_shuttle(0.0);
-            }
-            ctx.request_repaint();
-        }
-        if let Some((end, started)) = self.play_until {
-            let frame = 1.0 / self.player.fps;
-            if self.player.time >= end - frame / 2.0 {
-                self.player.set_pause(true);
-                self.play_until = None;
-            } else if self.player.paused && started.elapsed() > Duration::from_millis(500) {
-                // Paused by the user.
-                self.play_until = None;
-            } else {
-                ctx.request_repaint();
-            }
-        }
-    }
 
     fn run_action(&mut self, ctx: &egui::Context, action: Action) {
         use Action::*;
